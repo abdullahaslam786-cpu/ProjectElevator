@@ -9,7 +9,41 @@ const CEILINGS_WITH_LIGHT = [1, 5, 6, 7];
 // Fixed local icons shown ON the light buttons (display only).
 const LIGHT_BUTTON_ICONS = ["/lights/yellow.png", "/lights/white.png"];
 
+// Ceiling number -> name + material image (from /public).
+// The big button image still comes from AWS (item.url).
+// Change the material paths below if your file names are different.
+const CEILING_INFO = {
+  // ceil1 folder (with integrated lighting)
+  1: { name: "Bronze", material: "/ceil1/Bronze.png", fallback: "#A9743A" },
+  5: { name: "Glass", material: "/ceil1/Glass.png", fallback: "#BFD3D6" },
+  6: { name: "Gold", material: "/ceil1/Gold.png", fallback: "#D4AF37" },
+  7: { name: "Dark", material: "/ceil1/Dark.png", fallback: "#2B2B2B" },
+  // ceil2 folder (standard structure)
+  2: { name: "Sky Top", material: "/ceil2/SkyTop.png", fallback: "#8FB8D8" },
+  3: { name: "Gold Slim", material: "/ceil2/GoldSlim.png", fallback: "#D4AF37" },
+  4: { name: "Silver Slim", material: "/ceil2/SilverSlim.png", fallback: "#C0C0C0" },
+};
+
 const pad = (n) => String(n).padStart(2, "0");
+
+const getInfo = (num) =>
+  CEILING_INFO[num] || {
+    name: `Ceiling ${pad(num)}`,
+    material: null,
+    fallback: "#DDD3BC",
+  };
+
+// Small material square. If the image is missing, a plain colour is shown.
+const MaterialSwatch = ({ src, fallback }) => {
+  const [failed, setFailed] = useState(false);
+  return (
+    <span className="cec-swatch" style={{ background: fallback }}>
+      {src && !failed && (
+        <img src={src} alt="" onError={() => setFailed(true)} />
+      )}
+    </span>
+  );
+};
 
 const CeilingController = ({ applyCeiling, applyLight }) => {
   const [selectedCeiling, setSelectedCeiling] = useState(null);
@@ -27,7 +61,7 @@ const CeilingController = ({ applyCeiling, applyLight }) => {
 
   const lightsEnabled = CEILINGS_WITH_LIGHT.includes(selectedCeiling);
 
-  // Split into the two groups the user asked for
+  // Split into the two groups
   const lightCeilings = ceilingThumbnails.filter((t) =>
     CEILINGS_WITH_LIGHT.includes(t.num)
   );
@@ -140,11 +174,11 @@ const CeilingController = ({ applyCeiling, applyLight }) => {
 
     if (!CEILINGS_WITH_LIGHT.includes(num)) {
       setSelectedLight(null);
-      applyLight(null);
+      applyLight?.(null);
     } else {
       if (selectedLight === null) {
         setSelectedLight(1);
-        applyLight(1);
+        applyLight?.(1);
       }
     }
 
@@ -156,27 +190,33 @@ const CeilingController = ({ applyCeiling, applyLight }) => {
 
   const handleNoneLight = useCallback(() => {
     setSelectedLight(null);
-    applyLight(null);
+    applyLight?.(null);
   }, [applyLight]);
 
-  // Reusable card renderer
-  const renderCeilingCard = (item) => (
-    <div
-      key={item.num}
-      className={`cec-card ${selectedCeiling === item.num ? "selected" : ""}`}
-      onClick={() => handleCeilingSelect(item.num)}
-    >
-      <div className="cec-card-image-wrap">
-        <img src={item.url} alt={`Ceiling ${item.num}`}  className="cec-card-image"/>
-        {selectedCeiling === item.num && (
-          <div className="cec-card-check">
-            <IoCheckmark size={12} />
-          </div>
-        )}
+  // Reusable card renderer (image from AWS, name + material square below)
+  const renderCeilingCard = (item) => {
+    const info = getInfo(item.num);
+    return (
+      <div
+        key={item.num}
+        className={`cec-card ${selectedCeiling === item.num ? "selected" : ""}`}
+        onClick={() => handleCeilingSelect(item.num)}
+      >
+        <div className="cec-card-image-wrap cec-ceiling-wrap">
+          <img src={item.url} alt={info.name} className="cec-ceiling-img" />
+          {selectedCeiling === item.num && (
+            <div className="cec-card-check">
+              <IoCheckmark size={12} />
+            </div>
+          )}
+        </div>
+        <div className="cec-card-label cec-ceiling-label">
+          <MaterialSwatch src={info.material} fallback={info.fallback} />
+          <span>{info.name}</span>
+        </div>
       </div>
-      <div className="cec-card-label">Ceiling {pad(item.num)}</div>
-    </div>
-  );
+    );
+  };
 
   return (
     <>
@@ -321,7 +361,7 @@ const CeilingController = ({ applyCeiling, applyLight }) => {
 
         .cec-grid {
           display: grid;
-          grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+          grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
           gap: 12px;
           padding: 0 14px;
         }
@@ -333,8 +373,9 @@ const CeilingController = ({ applyCeiling, applyLight }) => {
           cursor: pointer;
           background: #FFFFFF;
           border: 1px solid #E7DFCB;
-          border-radius: 10px;
+          border-radius: 12px;
           overflow: hidden;
+          box-shadow: 0 2px 8px rgba(120, 90, 40, 0.08);
           transition: border-color 0.3s ease, transform 0.3s cubic-bezier(0.25, 1, 0.33, 1), box-shadow 0.3s ease;
         }
 
@@ -351,6 +392,7 @@ const CeilingController = ({ applyCeiling, applyLight }) => {
           object-position: center top;
           opacity: 0.92;
           transition: opacity 0.3s ease, transform 0.3s ease;
+  
         }
 
         .cec-card-check {
@@ -366,6 +408,7 @@ const CeilingController = ({ applyCeiling, applyLight }) => {
           align-items: center;
           justify-content: center;
           box-shadow: 0 2px 6px rgba(74, 56, 38, 0.35);
+          z-index: 3;
         }
 
         .cec-card-label {
@@ -404,6 +447,73 @@ const CeilingController = ({ applyCeiling, applyLight }) => {
         .cec-card.selected .cec-card-label {
           background: linear-gradient(135deg, #F7ECD8 0%, #F0DEB8 100%);
           color: #5C4A26;
+        }
+
+        /* ── Ceiling cards: taller box, ceiling image big and centered ── */
+        .cec-ceiling-wrap {
+          aspect-ratio: 4 / 3;
+          overflow: hidden;
+          background: linear-gradient(180deg, #FFFDF8 0%, #F3EAD4 100%);
+        }
+
+        .cec-ceiling-wrap .cec-ceiling-img {
+          width: 100%;
+          height: 100%;
+          object-fit: cover;
+          object-position: center top;
+          transform: translateY(14.7%) scale(1.5);
+          transform-origin: 50% 9.3%;
+        }
+
+        .cec-card:hover .cec-ceiling-wrap .cec-ceiling-img {
+          transform: translateY(14.7%) scale(1.58);
+        }
+
+        /* ── Label: material square + name ── */
+        .cec-ceiling-label {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          gap: 7px;
+          padding: 9px 6px;
+          font-size: 10px;
+          letter-spacing: 0.12em;
+          white-space: nowrap;
+        }
+
+        .cec-ceiling-label span {
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+
+        .cec-swatch {
+          position: relative;
+          width: 16px;
+          height: 16px;
+          flex-shrink: 0;
+          border-radius: 4px;
+          overflow: hidden;
+          border: 1px solid rgba(92, 74, 38, 0.35);
+          box-shadow: 0 1px 3px rgba(74, 56, 38, 0.25);
+        }
+
+        .cec-swatch img {
+          position: absolute;
+          inset: 0;
+          width: 100%;
+          height: 100%;
+          object-fit: cover;
+          transform: none !important;
+          opacity: 1 !important;
+        }
+
+        .cec-card.selected .cec-ceiling-label span {
+          font-weight: 700;
+          color: #4A3826;
+        }
+
+        .cec-card.selected .cec-swatch {
+          border-color: #C9974E;
         }
 
         .cec-luxury-btn {
@@ -501,6 +611,7 @@ const CeilingController = ({ applyCeiling, applyLight }) => {
           grid-template-columns: repeat(2, 1fr);
           gap: 10px;
         }
+          
       `}</style>
 
       <div className="cec-root">
@@ -533,30 +644,33 @@ const CeilingController = ({ applyCeiling, applyLight }) => {
               </div>
               <div className="cec-lights-grid">
                 {lightThumbnails.slice(0, 8).map((item, idx) => (
-                  <div
-                    key={item.num}
-                    className={`cec-card ${
-                      selectedLight === item.num ? "selected" : ""
-                    }`}
-                    onClick={() => {
-                      setSelectedLight(item.num);
-                      applyLight(item.num);
-                    }}
-                  >
-                    <div className="cec-card-image-wrap">
-                      <img
-                        src={LIGHT_BUTTON_ICONS[idx] || item.url}
-                        alt={`Light ${item.num}`}
-                        className="cec-card-image" style={{ objectFit: "contain", background: "#FBF7EC", width: "100%", height: "100%" }}
-                      />
-                      {selectedLight === item.num && (
-                        <div className="cec-card-check">
-                          <IoCheckmark size={12} />
-                        </div>
-                      )}
-                    </div>
-                    <div className="cec-card-label">Glow {pad(item.num)}</div>
-                  </div>
+              <div
+  key={item.num}
+  className={`cec-card ${
+    selectedLight === item.num ? "selected" : ""
+  }`}
+  onClick={() => {
+    setSelectedLight(item.num);
+    applyLight?.(item.num);
+  }}
+>
+  <div className="cec-card-image-wrap">
+    <img
+      src={LIGHT_BUTTON_ICONS[idx] || item.url}
+      alt={`Light ${item.num}`}
+      className="cec-card-image"
+      style={{
+        objectFit: "cover",
+        background: "#FBF7EC",
+        width: "100%",
+        height: "100%",
+        transform: "translateY(8%) scale(1.75)",
+        transformOrigin: "center center",
+      }}
+    />
+  </div>
+  <div className="cec-card-label">Glow {pad(item.num)}</div>
+</div>
                 ))}
               </div>
 
@@ -586,11 +700,11 @@ const CeilingController = ({ applyCeiling, applyLight }) => {
                   src={ceilingPreviewUrl}
                   alt="Preview"
                   className="cec-preview-img"
-                  style={{ objectFit: "cover", objectPosition: "center top",  }}
+                  style={{ objectFit: "cover", objectPosition: "center top",      transform: "translateY(15.7%) scale(1.2)" }}
                 />
                 <div className="cec-preview-overlay">
                   <div className="cec-preview-name">
-                    STRUCTURE OPTION {pad(selectedCeiling ?? 0)}
+                    {getInfo(selectedCeiling ?? 0).name.toUpperCase()}
                   </div>
                   <div style={{ marginTop: "12px" }}>
                     <button

@@ -919,7 +919,7 @@ background: #FEF9F5;
         )} */}
 
         {/* ── Search bar (normal zones only) ── */}
-        {!isSpecialZone && (
+        {/* {!isSpecialZone && (
           <div className="wpc-search">
             <IoSearch size={15} className="wpc-search-icon" />
             <input
@@ -934,7 +934,7 @@ background: #FEF9F5;
               <FaStar size={9} />
             </div>
           </div>
-        )}
+        )} */}
 
         {/* ── Preview area ── */}
         <div className="wpc-preview" style={{ height: previewUrl ? '180px' : '0px' }}>

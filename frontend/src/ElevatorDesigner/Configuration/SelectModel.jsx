@@ -14,7 +14,7 @@ const SelectModel = ({
   const [openingOptions, setOpeningOptions] = useState({
     front: false,
     straight: false,
-    back: false,
+    rear: false,
   });
 
   const [showWarning, setShowWarning] = useState(false);
@@ -203,14 +203,14 @@ const SelectModel = ({
   const handleModelClick = (model) => {
     if (selectedModel?.id === model.id) {
       setSelectedModel(null);
-      setOpeningOptions({ front: false, straight: false, back: false });
+      setOpeningOptions({ front: false, straight: false, rear: false });
       if (setSelectedModelId) setSelectedModelId(null);
       return;
     }
 
     if (!selectedModel) {
       setSelectedModel(model);
-      setOpeningOptions({ front: false, straight: false, back: false });
+      setOpeningOptions({ front: false, straight: false, rear: false });
       if (setSelectedModelId) setSelectedModelId(model.id);
       return;
     }
@@ -227,7 +227,7 @@ const SelectModel = ({
   const handleProceed = () => {
     if (onResetConfiguration) onResetConfiguration();
     setSelectedModel(pendingModel);
-    setOpeningOptions({ front: false, straight: false, back: false });
+    setOpeningOptions({ front: false, straight: false, rear: false });
     if (setSelectedModelId) setSelectedModelId(pendingModel.id);
     setPendingModel(null);
     setShowWarning(false);
@@ -235,13 +235,13 @@ const SelectModel = ({
 
   const handleOpeningOptionClick = (option) => {
     if (option === "front") {
-      setOpeningOptions({ front: true, straight: false, back: false });
+      setOpeningOptions({ front: true, straight: false, rear: false });
       setSelectedView(1);
     } else if (option === "straight") {
-      setOpeningOptions({ front: false, straight: true, back: false });
+      setOpeningOptions({ front: false, straight: true, rear: false });
       setSelectedView(2);
-    } else if (option === "back") {
-      setOpeningOptions({ front: false, straight: false, back: true });
+    } else if (option === "rear") {
+      setOpeningOptions({ front: false, straight: false, rear: true });
       setSelectedView(3);
     }
   };
@@ -506,8 +506,8 @@ const SelectModel = ({
         /* Tactile Mechanical Checkbox Button */
         .smc-checkbox-3d {
           position: relative;
-          width: 20px;
-          height: 20px;
+          width: 30px;
+          height: 30px;
           background: #1F190A;
           border: 1px solid #5C4A26;
           margin-right: 14px;
@@ -624,14 +624,14 @@ const SelectModel = ({
                         {model.name} — OPTIONS
                       </div>
                       <div className="flex flex-col flex-1 justify-center">
-                        {["front", "straight", "back"].map((option) => (
+                        {["front", "rear"].map((option) => (
                           <div
                             key={option}
                             onClick={() => handleOpeningOptionClick(option)}
                             className="smc-option"
                           >
                             <div className={`smc-checkbox-3d ${openingOptions[option] ? "active" : ""}`}>
-                              {openingOptions[option] && <Check className="w-3 h-3 text-[#1c1615] stroke-[4]" />}
+                              {openingOptions[option] && <Check className="w-6 h-6 text-[#1c1615] stroke-[4]" />}
                             </div>
                             <span className="text-xs font-bold tracking-wider uppercase text-gray-300">
                               {option} Opening
