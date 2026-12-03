@@ -14,10 +14,10 @@ const LIGHT_BUTTON_ICONS = ["/lights/yellow.png", "/lights/white.png"];
 // Change the material paths below if your file names are different.
 const CEILING_INFO = {
   // ceil1 folder (with integrated lighting)
-  1: { name: "Bronze", material: "/ceil1/Bronze.png", fallback: "#A9743A" },
-  5: { name: "Glass", material: "/ceil1/Glass.png", fallback: "#BFD3D6" },
-  6: { name: "Gold", material: "/ceil1/Gold.png", fallback: "#D4AF37" },
-  7: { name: "Dark", material: "/ceil1/Dark.png", fallback: "#2B2B2B" },
+  1: { name: "Stainless #4", material: "/ceil1/Bronze.png", fallback: "#A9743A" },
+  5: { name: "Stainless #8", material: "/ceil1/Glass.png", fallback: "#BFD3D6" },
+  6: { name: "Bronze #4", material: "/ceil1/Gold.png", fallback: "#D4AF37" },
+  7: { name: "Bronze #8", material: "/ceil1/Dark.png", fallback: "#2B2B2B" },
   // ceil2 folder (standard structure)
   2: { name: "Sky Top", material: "/ceil2/SkyTop.png", fallback: "#8FB8D8" },
   3: { name: "Gold Slim", material: "/ceil2/GoldSlim.png", fallback: "#D4AF37" },
@@ -361,7 +361,7 @@ const CeilingController = ({ applyCeiling, applyLight }) => {
 
         .cec-grid {
           display: grid;
-          grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+          grid-template-columns: repeat(auto-fill, minmax(127px, 1fr));
           gap: 12px;
           padding: 0 14px;
         }
@@ -451,7 +451,7 @@ const CeilingController = ({ applyCeiling, applyLight }) => {
 
         /* ── Ceiling cards: taller box, ceiling image big and centered ── */
         .cec-ceiling-wrap {
-          aspect-ratio: 4 / 3;
+          aspect-ratio: 5 / 4;
           overflow: hidden;
           background: linear-gradient(180deg, #FFFDF8 0%, #F3EAD4 100%);
         }

@@ -296,11 +296,6 @@ const SelectModel = ({
           flex-direction: column;
           overflow: hidden; /* nothing escapes the box */
         }
-
-
-
-      
-
         .smc-header {
             display: flex;
           align-items: center;

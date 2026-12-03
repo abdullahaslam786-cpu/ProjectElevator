@@ -4,6 +4,24 @@ import { RingLoader } from "react-spinners";
 
 const pad = (n) => String(n).padStart(2, "0");
 
+// Floor 1 -> first name, floor 2 -> second name, and so on.
+// Reorder this list if your images in /public/floor are in a different order.
+const FLOOR_NAMES = [
+  "STN13-Crag",
+  "WS153 Woven Stone Swatch",
+  "TRZ257 Terrazzo Nickel",
+  "TRZ165 Terrazzo Grit",
+  "MIN165 Mineral Stratus",
+  "MIN13 Mineral Shadow",
+  "TRA153 Travertine Rome",
+  "TAP218 Tapestry Stitch",
+  "STN108 Stone Winter",
+  "STN13 Stone Crag",
+];
+
+// Falls back to the old "Base 01" label if a floor has no name yet
+const floorName = (num) => FLOOR_NAMES[num - 1] || `Base ${pad(num)}`;
+
 const FloorController = ({ applyFloor }) => {
   const [selectedFloor, setSelectedFloor] = useState(null);
   const [floorThumbnails, setFloorThumbnails] = useState([]);
@@ -138,7 +156,6 @@ const FloorController = ({ applyFloor }) => {
         .flc-preview-overlay {
           position: absolute;
           inset: 0;
-          background: linear-gradient(to top, rgba(74,56,38,0.85) 0%, transparent 55%);
           display: flex;
           flex-direction: column;
           justify-content: flex-end;
@@ -233,7 +250,7 @@ const FloorController = ({ applyFloor }) => {
         /* ── Option cards (matches handrail style cards) ── */
         .flc-grid {
           display: grid;
-          grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+          grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
           gap: 12px;
           padding: 0 14px;
         }
@@ -279,12 +296,19 @@ const FloorController = ({ applyFloor }) => {
           box-shadow: 0 2px 6px rgba(74, 56, 38, 0.35);
         }
 
+        /* Label wraps to 2 lines so long names fit; min-height keeps cards equal */
         .flc-card-label {
-          padding: 6px 4px;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          flex: 1;
+          min-height: 34px;
+          padding: 6px;
           text-align: center;
           font-size: 9px;
           font-weight: 600;
-          letter-spacing: 0.12em;
+          line-height: 1.35;
+          letter-spacing: 0.08em;
           text-transform: uppercase;
           color: #8F7A4F;
           background: #FFFDF6;
@@ -346,7 +370,7 @@ const FloorController = ({ applyFloor }) => {
               <img src={floorPreviewUrl} alt="Preview" className="flc-preview-img" />
               <div className="flc-preview-overlay">
                 <div className="flc-preview-name">
-                  BASE OPTION {pad(selectedFloor ?? 0)}
+                  {floorName(selectedFloor ?? 0).toUpperCase()}
                 </div>
                 <div style={{ marginTop: "12px" }}>
                   <button
@@ -383,14 +407,14 @@ const FloorController = ({ applyFloor }) => {
                 >
                   <div className="flc-card-image-wrap">
                     {/* Local image from public/floor/ */}
-                    <img src={`/floor/${item.num}.png`} alt={`Floor ${item.num}`} />
+                    <img src={`/floor/${item.num}.png`} alt={floorName(item.num)} />
                     {selectedFloor === item.num && (
                       <div className="flc-card-check">
                         <IoCheckmark size={12} />
                       </div>
                     )}
                   </div>
-                  <div className="flc-card-label">Base {pad(item.num)}</div>
+                  <div className="flc-card-label">{floorName(item.num)}</div>
                 </div>
               ))}
             </div>

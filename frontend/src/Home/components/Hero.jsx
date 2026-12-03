@@ -7,7 +7,7 @@ export default function Hero() {
   return (
     <section className="relative w-full h-screen min-h-[650px] flex items-center overflow-hidden ">
       {/* Background Image */}
-   <img src="/hero.png" alt="" className="absolute  w-full h-full pt-7 -z-10" />
+   <img src="/hero.png" alt="" className="absolute  w-full h-full pt-5 -z-10" />
 
       {/* Light Overlay Gradient */}
       <div className="absolute inset-0 bg-gradient-to-r from-white/0 via-white/30 to-transparent -z-10 md:w-3/4 lg:w-2/3" />

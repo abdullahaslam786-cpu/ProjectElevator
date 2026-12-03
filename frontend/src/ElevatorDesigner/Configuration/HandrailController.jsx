@@ -15,11 +15,34 @@ const HANDRAIL_CATEGORIES = [
   { label: "Oval", nums: [7, 8, 9] },
 ];
 
+// `detail` is the small description line shown on each finish card.
+// Edit the wording to match your real materials.
 const FINISHES = [
-  { name: "Silver", finish: "silver", image: "/buttons/silver.jpg" },
-  { name: "Gold", finish: "golden", image: "/buttons/golden.jpg" },
-  { name: "Black", finish: "black", image: "/buttons/black.jpg" },
+  {
+    name: "Silver",
+    finish: "silver",
+    image: "/buttons/silver.jpg",
+    detail: "Brushed stainless steel",
+    tag: "Default",
+  },
+  {
+    name: "Gold",
+    finish: "golden",
+    image: "/buttons/golden.jpg",
+    detail: "Brushed brass gold",
+    tag: "Premium",
+  },
+  {
+    name: "Black",
+    finish: "black",
+    image: "/buttons/black.jpg",
+    detail: "Matte black steel",
+    tag: "Modern",
+  },
 ];
+
+// Applied automatically when a handrail style image is clicked
+const DEFAULT_FINISH = FINISHES[0];
 
 const FRONT_SPLIT_FOLDER = "FrontHandrails";
 const SIDE_SPLIT_FOLDER = "SideHandrials";
@@ -95,7 +118,11 @@ const HandrailController = ({
   const [selectedCategory, setSelectedCategory] = useState(initial.categoryIdx);
   const [previewUrl, setPreviewUrl] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [activeLayer, setActiveLayer] = useState(null);
+  // Which layer's finish options are open below (null = none open).
+  // Starts on whichever layer is already ON.
+  const [activeLayer, setActiveLayer] = useState(() =>
+    appliedFrontHandrail ? "front" : appliedSideHandrail ? "side" : null
+  );
 
   const previewContainerRef = useRef(null);
 
@@ -185,15 +212,29 @@ const HandrailController = ({
     setPreviewUrl(getLocalHandrailImage(num));
   };
 
+  // Clicking a style image:
+  //  1) shows its preview
+  //  2) applies the FRONT handrail in the first finish (Silver) from AWS
+  //  3) if the Side handrail is already on, it follows the new style
+  //     and keeps the finish it already had
   const handleCategoryClick = (idx) => {
     const isOpeningNew = selectedCategory !== idx;
     setSelectedCategory((prev) => (prev === idx ? null : idx));
 
-    if (isOpeningNew) {
-      const firstNum = HANDRAIL_CATEGORIES[idx].nums[0];
-      handleMainSelect(firstNum);
-      applyFrontHandrail?.(null);
-      applySideHandrail?.(null);
+    if (!isOpeningNew) return;
+
+    const cat = HANDRAIL_CATEGORIES[idx];
+    const style = cat.label.toLowerCase();
+
+    handleMainSelect(cat.nums[0]);
+    setActiveLayer("front");
+
+    applyFrontHandrail?.(makeFrontSelection(style, DEFAULT_FINISH.finish));
+
+    if (appliedSideHandrail) {
+      applySideHandrail?.(
+        makeSideSelection(style, appliedSideHandrail.finish || DEFAULT_FINISH.finish)
+      );
     }
   };
 
@@ -227,60 +268,49 @@ const HandrailController = ({
     applySubHandrail?.(subHandrailEnabled ? null : makeSubSelection());
   };
 
-  const handleLayerTab = (layer) => {
-    setActiveLayer((prev) => (prev === layer ? null : layer));
+  // ── Front / Side ON-OFF toggle ──
+  // Turn a layer OFF: removes it from the model. If its options were open,
+  // they close (or move to the other layer if that one is still ON).
+  const turnOffLayer = (layer) => {
+    if (layer === "front") applyFrontHandrail?.(null);
+    else applySideHandrail?.(null);
+
+    if (activeLayer === layer) {
+      const other = layer === "front" ? (sideEnabled ? "side" : null) : (frontEnabled ? "front" : null);
+      setActiveLayer(other);
+    }
   };
 
-  const renderFinishRow = (currentFinish, layerEnabled, onSelect, onOff) => {
-    if (openCategoryIndex === -1 || openCategoryIndex === null) return null;
+  // Click behaviour:
+  //  • layer OFF                      -> turn it ON (current style, Silver) and open its options
+  //  • layer ON but options not open  -> just open its options
+  //  • layer ON and options open      -> turn it OFF and close the options
+  const handleLayerToggle = (layer) => {
+    const enabled = layer === "front" ? frontEnabled : sideEnabled;
 
-    return (
-      <div className="hrc-finish-panel">
-        <div className="hrc-finish-row has-off">
-          {FINISHES.map((item, i) => {
-            const num = HANDRAIL_CATEGORIES[openCategoryIndex].nums[i];
-            const isSelected = layerEnabled && currentFinish === item.finish;
+    if (enabled) {
+      if (activeLayer === layer) turnOffLayer(layer);
+      else setActiveLayer(layer);
+      return;
+    }
 
-            return (
-              <div
-                key={item.name}
-                className={`hrc-finish-swatch ${isSelected ? "selected" : ""}`}
-                onClick={() => onSelect(num, item.finish)}
-              >
-                <div className="swatch-button">
-                  <div
-                    className="hrc-finish-circle"
-                    style={{ backgroundImage: `url(${item.image})` }}
-                  >
-                    {isSelected && (
-                      <div className="hrc-finish-check">
-                        <IoCheckmark size={11} />
-                      </div>
-                    )}
-                  </div>
-                </div>
-                <div className="hrc-finish-name">{item.name}</div>
-              </div>
-            );
-          })}
+    // Use the style that is currently open, otherwise start with the first one
+    let idx = openCategoryIndex;
+    if (idx === null || idx === undefined || idx === -1) {
+      idx = 0;
+      setSelectedCategory(0);
+    }
+    const cat = HANDRAIL_CATEGORIES[idx];
+    const style = cat.label.toLowerCase();
 
-          <div
-            className={`hrc-finish-swatch ${!layerEnabled ? "selected" : ""}`}
-            onClick={onOff}
-          >
-            <div className="hrc-finish-circle off">
-              <IoClose size={20} />
-              {!layerEnabled && (
-                <div className="hrc-finish-check">
-                  <IoCheckmark size={11} />
-                </div>
-              )}
-            </div>
-            <div className="hrc-finish-name">Off</div>
-          </div>
-        </div>
-      </div>
-    );
+    handleMainSelect(cat.nums[0]);
+
+    if (layer === "front") {
+      applyFrontHandrail?.(makeFrontSelection(style, DEFAULT_FINISH.finish));
+    } else {
+      applySideHandrail?.(makeSideSelection(style, DEFAULT_FINISH.finish));
+    }
+    setActiveLayer(layer);
   };
 
   const renderStatus = (on) => (
@@ -290,10 +320,110 @@ const HandrailController = ({
     </div>
   );
 
+  // Which layer the finish section is currently editing
+  const layerApplied =
+    activeLayer === "front"
+      ? appliedFrontHandrail
+      : activeLayer === "side"
+      ? appliedSideHandrail
+      : null;
+  const layerEnabled = !!layerApplied;
+  const layerLabel = activeLayer === "front" ? "Front Handrail" : "Side Handrail";
+  const currentFinishInfo = FINISHES.find((f) => f.finish === layerApplied?.finish);
+
+  // Full-width finish cards (one per finish + Off)
+  const renderFinishCards = (onSelect, onOff) => {
+    if (openCategoryIndex === -1 || openCategoryIndex === null) return null;
+
+    return (
+      <div className="hrc-finish-cards">
+        {FINISHES.map((item, i) => {
+          const num = HANDRAIL_CATEGORIES[openCategoryIndex].nums[i];
+          const isSelected = layerEnabled && layerApplied?.finish === item.finish;
+
+          return (
+            <div
+              key={item.name}
+              role="button"
+              tabIndex={0}
+              className={`hrc-finish-card ${isSelected ? "selected" : ""}`}
+              onClick={() => onSelect(num, item.finish)}
+              onKeyDown={(e) =>
+                (e.key === "Enter" || e.key === " ") && onSelect(num, item.finish)
+              }
+            >
+              <span className="hrc-finish-tag">{item.tag}</span>
+              <div className="swatch-button">
+                <div
+                  className="hrc-finish-circle"
+                  style={{ backgroundImage: `url(${item.image})` }}
+                >
+                  {isSelected && (
+                    <div className="hrc-finish-check">
+                      <IoCheckmark size={12} />
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="hrc-finish-name">{item.name}</div>
+              <div className="hrc-finish-detail">{item.detail}</div>
+              <div className="hrc-finish-style">{selectedStyleKey} profile</div>
+            </div>
+          );
+        })}
+
+        <div
+          role="button"
+          tabIndex={0}
+          className={`hrc-finish-card off-card ${!layerEnabled ? "selected" : ""}`}
+          onClick={onOff}
+          onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && onOff()}
+        >
+          <span className="hrc-finish-tag">None</span>
+          <div className="swatch-button">
+            <div className="hrc-finish-circle off">
+              <IoClose size={22} />
+              {!layerEnabled && (
+                <div className="hrc-finish-check">
+                  <IoCheckmark size={12} />
+                </div>
+              )}
+            </div>
+          </div>
+          <div className="hrc-finish-name">Off</div>
+          <div className="hrc-finish-detail">Remove this handrail</div>
+          <div className="hrc-finish-style">no material</div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderFinishSectionBody = () => {
+    if (!activeLayer) {
+      return (
+        <div className="hrc-panel-empty">
+          Turn on Front or Side Handrail above to pick a finish.
+        </div>
+      );
+    }
+    if (!selectedStyleKey) {
+      return (
+        <div className="hrc-panel-empty">
+          Select a handrail style above, then choose a finish.
+        </div>
+      );
+    }
+    return renderFinishCards(
+      activeLayer === "front" ? handleFrontFinishSelect : handleSideFinishSelect,
+      // The "Off" card behaves exactly like switching the button OFF
+      () => turnOffLayer(activeLayer)
+    );
+  };
+
   return (
     <>
       <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght=300;400;500&family=Jost:wght=200;300;400;500;600;700&display=swap');
+        @import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@300;400;500&family=Jost:wght@200;300;400;500;600;700&display=swap');
 
         .hrc-root {
           font-family: 'Jost', sans-serif;
@@ -467,118 +597,6 @@ const HandrailController = ({
 
         .hrc-category-card.expanded .hrc-category-label {
           background: linear-gradient(135deg, #F7ECD8 0%, #F0DEB8 100%);
-          color: #5C4A26;
-        }
-
-        .hrc-finish-panel {
-          padding: 4px 14px 4px;
-          animation: hrc-finish-in 0.3s ease;
-        }
-
-        @keyframes hrc-finish-in {
-          from { opacity: 0; transform: translateY(-6px); }
-          to { opacity: 1; transform: translateY(0); }
-        }
-
-        .hrc-finish-row {
-          display: grid;
-          grid-template-columns: repeat(3, 1fr);
-          gap: 16px;
-          justify-items: center;
-        }
-
-        .hrc-finish-row.has-off {
-          grid-template-columns: repeat(6, 1fr);
-          gap: 10px;
-        }
-
-        .hrc-finish-swatch {
-          display: flex;
-          flex-direction: column;
-          align-items: center;
-          justify-content: center;
-          gap: 8px;
-          cursor: pointer;
-        }
-
-        /* Swatch button container allowed to render badge overlay outside bounds */
-        .swatch-button {
-          position: relative;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-        }
-
-        /* Round finish button frame holding the background texture */
-        .hrc-finish-circle {
-          position: relative;
-          width: 60px;
-          height: 60px;
-          border-radius: 50%;
-          border: 2px solid #E7DFCB;
-          background-color: #FBF7EC;
-          background-position: center;
-          background-repeat: no-repeat;
-          
-          /* Scaled up background image to crop out the embedded black border */
-          background-size: 180% 125%;
-          
-          /* Prevent badge overflow cutoff issue on checkmark */
-          overflow: visible;
-          box-shadow: 0 3px 8px rgba(92, 74, 38, 0.12);
-          transition: border-color 0.3s ease, transform 0.3s ease, box-shadow 0.3s ease;
-        }
-
-        .hrc-finish-circle.off {
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          background: #FFFDF6;
-          color: #AA9154;
-          background-size: cover;
-        }
-
-        .hrc-finish-swatch:hover .hrc-finish-circle {
-          transform: translateY(-2px);
-        }
-
-        .hrc-finish-swatch.selected .hrc-finish-circle {
-          border-color: #C9974E;
-          box-shadow: 0 0 0 3px rgba(201, 151, 78, 0.25);
-        }
-
-        .hrc-finish-swatch.selected .hrc-finish-circle.off {
-          background: linear-gradient(135deg, #F7ECD8 0%, #F0DEB8 100%);
-          color: #5C4A26;
-        }
-
-        .hrc-finish-check {
-          position: absolute;
-          bottom: -4px;
-          right: -4px;
-          width: 18px;
-          height: 18px;
-          border-radius: 50%;
-          background: linear-gradient(135deg, #E7A94C 0%, #C9974E 100%);
-          color: #FFFFFF;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          box-shadow: 0 2px 6px rgba(74, 56, 38, 0.35);
-          border: 2px solid #FFFDF8;
-          z-index: 5;
-        }
-
-        .hrc-finish-name {
-          font-size: 9px;
-          font-weight: 600;
-          letter-spacing: 0.15em;
-          text-transform: uppercase;
-          color: #8F7A4F;
-          transition: color 0.3s ease;
-        }
-
-        .hrc-finish-swatch.selected .hrc-finish-name {
           color: #5C4A26;
         }
 
@@ -760,18 +778,219 @@ const HandrailController = ({
           border-color: #C9974E;
         }
 
-        .hrc-split-hint {
-          text-align: center;
+        /* ── Full-width finish section ── */
+        .hrc-finish-section {
+          padding: 12px 14px 0;
+        }
+
+        .hrc-panel {
+          padding: 14px 16px 16px;
+        
+        }
+
+        .hrc-panel-head {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          flex-wrap: wrap;
+          margin-bottom: 14px;
+        }
+
+        .hrc-panel-title {
           font-size: 9px;
-          letter-spacing: 0.15em;
-          color: #AA9154;
+          font-weight: 600;
+          letter-spacing: 0.3em;
           text-transform: uppercase;
-          margin-top: 10px;
+          color: #8F7A4F;
+        }
+
+        .hrc-panel-badge {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 4px 10px;
+          font-size: 9px;
+          font-weight: 600;
+          letter-spacing: 0.14em;
+          text-transform: uppercase;
+          color: #5C4A26;
+          background: linear-gradient(135deg, #F7ECD8 0%, #F0DEB8 100%);
+          border: 1px solid #E7D3A8;
+          border-radius: 999px;
+        }
+
+        .hrc-panel-badge.off {
+          color: #8F7A4F;
+          background: #FBF9F3;
+          border-color: #E7DFCB;
+        }
+
+        .hrc-panel-empty {
+          text-align: center;
+          font-size: 10px;
+          font-weight: 400;
+          line-height: 1.6;
+          letter-spacing: 0.08em;
+          color: #AA9154;
+          padding: 22px 12px;
+        }
+
+        .hrc-finish-cards {
+          display: grid;
+          grid-template-columns: repeat(4, 1fr);
+          gap: 10px;
+          animation: hrc-finish-in 0.3s ease;
+        }
+
+        @keyframes hrc-finish-in {
+          from { opacity: 0; transform: translateY(-6px); }
+          to { opacity: 1; transform: translateY(0); }
+        }
+
+        @media (max-width: 520px) {
+          .hrc-finish-cards { grid-template-columns: repeat(2, 1fr); }
+        }
+
+        .hrc-finish-card {
+          position: relative;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          gap: 4px;
+          padding: 26px 8px 12px;
+          cursor: pointer;
+          background: #FFFDF6;
+          border: 1px solid #E7DFCB;
+          border-radius: 12px;
+          text-align: center;
+          outline: none;
+          transition: border-color 0.3s ease, transform 0.3s cubic-bezier(0.25, 1, 0.33, 1), box-shadow 0.3s ease, background 0.3s ease;
+        }
+
+        .hrc-finish-card:hover {
+          border-color: #C9974E;
+          transform: translateY(-2px);
+          box-shadow: 0 8px 18px rgba(180, 140, 70, 0.18);
+        }
+
+        .hrc-finish-card:focus-visible {
+          box-shadow: 0 0 0 3px rgba(201, 151, 78, 0.3);
+        }
+
+        .hrc-finish-card.selected {
+          border-color: #C9974E;
+          background: linear-gradient(180deg, #FFFCF3 0%, #F7ECD8 100%);
+          box-shadow: 0 8px 20px rgba(201, 151, 78, 0.28);
+        }
+
+        .hrc-finish-tag {
+          position: absolute;
+          top: 8px;
+          left: 8px;
+          padding: 2px 7px;
+          font-size: 7px;
+          font-weight: 600;
+          letter-spacing: 0.2em;
+          text-transform: uppercase;
+          color: #AA9154;
+          background: #FFFFFF;
+          border: 1px solid #EADFC8;
+          border-radius: 999px;
+        }
+
+        .hrc-finish-card.selected .hrc-finish-tag {
+          color: #5C4A26;
+          border-color: #E0C98E;
+        }
+
+        .swatch-button {
+          position: relative;
+          display: flex;
+          align-items: center;
+          justify-content: center;
           margin-bottom: 4px;
         }
 
-        .hrc-layer-block {
-          margin-bottom: 8px;
+        .hrc-finish-circle {
+          position: relative;
+          width: 64px;
+          height: 64px;
+          border-radius: 50%;
+          border: 2px solid #E7DFCB;
+          background-color: #FBF7EC;
+          background-position: center;
+          background-repeat: no-repeat;
+          background-size: 180% 125%;
+          overflow: visible;
+          box-shadow: 0 3px 8px rgba(92, 74, 38, 0.12);
+          transition: border-color 0.3s ease, box-shadow 0.3s ease;
+        }
+
+        .hrc-finish-circle.off {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          background: #FFFDF6;
+          color: #AA9154;
+          background-size: cover;
+        }
+
+        .hrc-finish-card.selected .hrc-finish-circle {
+          border-color: #C9974E;
+          box-shadow: 0 0 0 3px rgba(201, 151, 78, 0.25);
+        }
+
+        .hrc-finish-card.selected .hrc-finish-circle.off {
+          background: linear-gradient(135deg, #F7ECD8 0%, #F0DEB8 100%);
+          color: #5C4A26;
+        }
+
+        .hrc-finish-check {
+          position: absolute;
+          bottom: -4px;
+          right: -4px;
+          width: 20px;
+          height: 20px;
+          border-radius: 50%;
+          background: linear-gradient(135deg, #E7A94C 0%, #C9974E 100%);
+          color: #FFFFFF;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          box-shadow: 0 2px 6px rgba(74, 56, 38, 0.35);
+          border: 2px solid #FFFDF8;
+          z-index: 5;
+        }
+
+        .hrc-finish-name {
+          font-size: 11px;
+          font-weight: 700;
+          letter-spacing: 0.18em;
+          text-transform: uppercase;
+          color: #8F7A4F;
+          transition: color 0.3s ease;
+        }
+
+        .hrc-finish-card.selected .hrc-finish-name {
+          color: #4A3826;
+        }
+
+        .hrc-finish-detail {
+          font-size: 10px;
+          font-weight: 400;
+          line-height: 1.35;
+          letter-spacing: 0.03em;
+          color: #8F7A4F;
+        }
+
+        .hrc-finish-style {
+          margin-top: 2px;
+          font-size: 8px;
+          font-weight: 500;
+          letter-spacing: 0.2em;
+          text-transform: uppercase;
+          color: #B9AD8C;
         }
       `}</style>
 
@@ -780,7 +999,7 @@ const HandrailController = ({
           <div style={{ display: "flex", flexDirection: "column", gap: 0 }}>
             <div className="hrc-header-title">HANDRAIL CONFIGURATOR</div>
             <div className="text-[11px] text-[#AA9154] tracking-[0.15em] font-light">
-              Select a handrail style, finish and height to complete your design.
+              Select a handrail style and finish to complete your design.
             </div>
           </div>
           <div
@@ -874,17 +1093,19 @@ const HandrailController = ({
             <span>HANDRAIL OPTIONS</span>
           </div>
 
+          {/* Highlighted button = the one whose options are open below.
+              ON / OFF label = whether that handrail is on the model. */}
           <div className="hrc-tab-row flex items-center justify-center">
             <div
-              role="button"
+              role="switch"
               tabIndex={0}
-              aria-pressed={activeLayer === "front"}
+              aria-checked={frontEnabled}
               className={`hrc-luxury-btn hrc-tab ${
                 activeLayer === "front" ? "active" : ""
               }`}
-              onClick={() => handleLayerTab("front")}
+              onClick={() => handleLayerToggle("front")}
               onKeyDown={(e) =>
-                (e.key === "Enter" || e.key === " ") && handleLayerTab("front")
+                (e.key === "Enter" || e.key === " ") && handleLayerToggle("front")
               }
             >
               <div className="hrc-btn-glaze" />
@@ -895,15 +1116,15 @@ const HandrailController = ({
             </div>
 
             <div
-              role="button"
+              role="switch"
               tabIndex={0}
-              aria-pressed={activeLayer === "side"}
+              aria-checked={sideEnabled}
               className={`hrc-luxury-btn hrc-tab ${
                 activeLayer === "side" ? "active" : ""
               }`}
-              onClick={() => handleLayerTab("side")}
+              onClick={() => handleLayerToggle("side")}
               onKeyDown={(e) =>
-                (e.key === "Enter" || e.key === " ") && handleLayerTab("side")
+                (e.key === "Enter" || e.key === " ") && handleLayerToggle("side")
               }
             >
               <div className="hrc-btn-glaze" />
@@ -933,39 +1154,24 @@ const HandrailController = ({
             </div>
           </div>
 
-          {activeLayer && !selectedStyleKey && (
-            <div className="hrc-split-hint">
-              Select a handrail style above to choose a finish
-            </div>
-          )}
-
-          {activeLayer === "front" && selectedStyleKey && (
-            <div className="px-6 hrc-layer-block">
-              <div className="hrc-split-hint">
-                Front · {frontEnabled ? appliedFrontHandrail.finish : "off"} · {selectedStyleKey}
+          {/* ── Finish cards: full width (one panel, for the open layer) ── */}
+          <div className="hrc-finish-section">
+            <div className="hrc-panel">
+              <div className="hrc-panel-head">
+                <div className="hrc-panel-title">
+                  Handrail Finish{activeLayer ? ` · ${layerLabel}` : ""}
+                </div>
+                {activeLayer && selectedStyleKey && (
+                  <div className={`hrc-panel-badge ${layerEnabled ? "" : "off"}`}>
+                    {layerEnabled
+                      ? `${currentFinishInfo?.name || layerApplied.finish} · ${selectedStyleKey}`
+                      : "Off"}
+                  </div>
+                )}
               </div>
-              {renderFinishRow(
-                appliedFrontHandrail?.finish,
-                frontEnabled,
-                handleFrontFinishSelect,
-                () => applyFrontHandrail?.(null)
-              )}
+              {renderFinishSectionBody()}
             </div>
-          )}
-
-          {activeLayer === "side" && selectedStyleKey && (
-            <div className="px-6 hrc-layer-block">
-              <div className="hrc-split-hint">
-                Side · {sideEnabled ? appliedSideHandrail.finish : "off"} · {selectedStyleKey}
-              </div>
-              {renderFinishRow(
-                appliedSideHandrail?.finish,
-                sideEnabled,
-                handleSideFinishSelect,
-                () => applySideHandrail?.(null)
-              )}
-            </div>
-          )}
+          </div>
 
           <div className="pb-14" />
         </div>
