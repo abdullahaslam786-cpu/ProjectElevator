@@ -5,6 +5,12 @@ import gsap from "gsap";
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Handrail data & AWS layout — everything handrail-specific lives in this file.
+//
+// FOUR INDEPENDENT PARTS (none is connected to another):
+//   1. Front Handrail  – its own style + finish
+//   2. Side Handrail   – its own style + finish
+//   3. Front Bumper    – ON / OFF
+//   4. Side Bumper     – ON / OFF
 // ═══════════════════════════════════════════════════════════════════════════
 
 const getLocalHandrailImage = (num) => `/previewHandrails/${num}.png`;
@@ -41,8 +47,9 @@ const FINISHES = [
   },
 ];
 
-// Applied automatically when a handrail style image is clicked
+// Applied when a layer is switched ON for the first time / a style is clicked
 const DEFAULT_FINISH = FINISHES[0];
+const DEFAULT_STYLE = HANDRAIL_CATEGORIES[0].label.toLowerCase();
 
 const FRONT_SPLIT_FOLDER = "FrontHandrails";
 const SIDE_SPLIT_FOLDER = "SideHandrials";
@@ -55,6 +62,26 @@ const SIDE_HANDRAIL_FILES_BY_VIEW = {
   2: ["1.png", "2.png"],
   3: ["1.png"],
 };
+
+// ── Bumper folders on AWS (bucket: project-elevator-2026) ──
+//   SubMaterial/bumper/frontbumper/1.png, 2.png
+//   SubMaterial/bumper/sidebumper/1.png, 2.png, 3.png
+// The component first LOOKS UP the real keys with /api/images-by-prefix,
+// and falls back to exactly the path above if the lookup finds nothing.
+const BUMPER_PREFIX_CANDIDATES = [
+  "SubMaterial/bumper",
+  "SubMaterial/Bumper",
+  "SubMaterial/bumpers",
+  "bumper",
+  "Bumper",
+];
+const BUMPER_ROOT = "SubMaterial/bumper";
+const FRONT_BUMPER_FOLDER = "frontbumper";
+const SIDE_BUMPER_FOLDER = "sidebumper";
+const FRONT_BUMPER_IMAGES = [1, 2];
+const SIDE_BUMPER_IMAGES = [1, 2, 3];
+const FRONT_BUMPER_RE = /front[\s_-]?bumper/i;
+const SIDE_BUMPER_RE = /side[\s_-]?bumper/i;
 
 const makeFrontSelection = (style, finish) => ({
   style,
@@ -81,54 +108,113 @@ const makeSideSelection = (style, finish) => ({
   ),
 });
 
-const makeSubSelection = () => ({
-  keys: Object.fromEntries(
-    ALL_VIEWS.map((v) => [v, [`SubMaterial/subhandrail/V${v}/${v}.png`]])
-  ),
-});
+const LAYERS = {
+  front: { label: "Front Handrail", make: makeFrontSelection },
+  side: { label: "Side Handrail", make: makeSideSelection },
+};
 
-const getInitialStyleState = (front, side) => {
-  const applied = side || front;
-  if (!applied?.style) return { categoryIdx: null, num: null };
-  const ci = HANDRAIL_CATEGORIES.findIndex(
-    (c) => c.label.toLowerCase() === applied.style
-  );
-  if (ci < 0) return { categoryIdx: null, num: null };
-  const fi = FINISHES.findIndex((f) => f.finish === applied.finish);
-  return {
-    categoryIdx: ci,
-    num: HANDRAIL_CATEGORIES[ci].nums[fi >= 0 ? fi : 0],
-  };
+const categoryByStyle = (style) =>
+  HANDRAIL_CATEGORIES.find((c) => c.label.toLowerCase() === style) || null;
+
+// The preview image number for a given style + finish
+const previewNumFor = (style, finish) => {
+  const cat = categoryByStyle(style);
+  if (!cat) return null;
+  const fi = FINISHES.findIndex((f) => f.finish === finish);
+  return cat.nums[fi >= 0 ? fi : 0];
 };
 
 const HandrailController = ({
-  applySubHandrail,
   applyFrontHandrail,
   applySideHandrail,
   appliedFrontHandrail,
   appliedSideHandrail,
+  // Bumpers – preferred: one pair of props per bumper
+  applyFrontBumper,
+  applySideBumper,
+  appliedFrontBumper,
+  appliedSideBumper,
+  // Bumpers – fallback: the sub-handrail prop pair that is already wired to
+  // your model. Used automatically when the four props above are missing.
+  applySubHandrail,
   appliedSubHandrail,
   presignedCache = {},
   setPresignedCache,
 }) => {
-  const [initial] = useState(() =>
-    getInitialStyleState(appliedFrontHandrail, appliedSideHandrail)
-  );
-  const [selectedHandrail, setSelectedHandrail] = useState(initial.num);
-  const [selectedCategory, setSelectedCategory] = useState(initial.categoryIdx);
+  const [selectedHandrail, setSelectedHandrail] = useState(null);
   const [previewUrl, setPreviewUrl] = useState(null);
   const [loading, setLoading] = useState(true);
-  // Which layer's finish options are open below (null = none open).
+  // Which layer's style + finish options are open (null = none open).
   // Starts on whichever layer is already ON.
   const [activeLayer, setActiveLayer] = useState(() =>
     appliedFrontHandrail ? "front" : appliedSideHandrail ? "side" : null
   );
+  // Problems found while loading a bumper (shown under the buttons)
+  const [bumperIssues, setBumperIssues] = useState({ front: null, side: null });
 
   const previewContainerRef = useRef(null);
 
+  // Remembers each layer's own last style + finish, so switching a layer
+  // OFF and ON again brings back ITS choice (never the other layer's).
+  const prefsRef = useRef({
+    front: {
+      style: appliedFrontHandrail?.style || DEFAULT_STYLE,
+      finish: appliedFrontHandrail?.finish || DEFAULT_FINISH.finish,
+    },
+    side: {
+      style: appliedSideHandrail?.style || DEFAULT_STYLE,
+      finish: appliedSideHandrail?.finish || DEFAULT_FINISH.finish,
+    },
+  });
+
+  // Real bumper keys found on AWS: { front: {1:key,2:key}, side: {1:key,...} }
+  const bumperMapRef = useRef({ front: {}, side: {} });
+
+  const applied = { front: appliedFrontHandrail, side: appliedSideHandrail };
+  const applyFns = { front: applyFrontHandrail, side: applySideHandrail };
+
   const frontEnabled = !!appliedFrontHandrail;
   const sideEnabled = !!appliedSideHandrail;
-  const subHandrailEnabled = !!appliedSubHandrail;
+
+  // ── Bumper mode ──
+  // direct   : parent passes applyFrontBumper + applySideBumper (best)
+  // fallback : parent only passes applySubHandrail -> both bumpers are
+  //            merged into that one selection, still toggled independently
+  const hasDirectBumpers =
+    typeof applyFrontBumper === "function" && typeof applySideBumper === "function";
+  const hasSubFallback = typeof applySubHandrail === "function";
+
+  const subKeys = appliedSubHandrail?.keys
+    ? Object.values(appliedSubHandrail.keys).flat()
+    : [];
+
+  const frontBumperEnabled = hasDirectBumpers
+    ? !!appliedFrontBumper
+    : subKeys.some((k) => FRONT_BUMPER_RE.test(k));
+  const sideBumperEnabled = hasDirectBumpers
+    ? !!appliedSideBumper
+    : subKeys.some((k) => SIDE_BUMPER_RE.test(k));
+
+  // Dev help: tell the developer if the parent forgot to pass something
+  useEffect(() => {
+    const missing = [
+      ["applyFrontHandrail", applyFrontHandrail],
+      ["applySideHandrail", applySideHandrail],
+    ]
+      .filter(([, fn]) => typeof fn !== "function")
+      .map(([name]) => name);
+    if (missing.length) {
+      console.warn(
+        `[HandrailController] Props not passed by the parent: ${missing.join(", ")}`
+      );
+    }
+    if (!hasDirectBumpers && !hasSubFallback) {
+      console.warn(
+        "[HandrailController] Bumpers are NOT connected to the model. Pass applyFrontBumper + applySideBumper (+ appliedFrontBumper / appliedSideBumper), or applySubHandrail (+ appliedSubHandrail)."
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const warm = async () => {
@@ -142,6 +228,54 @@ const HandrailController = ({
       }
     };
     warm();
+  }, []);
+
+  // Look up the real bumper image keys on AWS
+  useEffect(() => {
+    let cancelled = false;
+
+    const discover = async () => {
+      for (const prefix of BUMPER_PREFIX_CANDIDATES) {
+        try {
+          const res = await fetch(`/api/images-by-prefix?prefix=${prefix}`);
+          if (!res.ok) continue;
+          const list = await res.json();
+          if (!Array.isArray(list) || list.length === 0) continue;
+
+          const front = {};
+          const side = {};
+          list.forEach((item) => {
+            const key = item?.key || "";
+            if (!/\.png$/i.test(key)) return;
+            const m = key.match(/(\d+)\.png$/i);
+            if (!m) return;
+            const n = parseInt(m[1], 10);
+            if (FRONT_BUMPER_RE.test(key)) front[n] = key;
+            else if (SIDE_BUMPER_RE.test(key)) side[n] = key;
+          });
+
+          if (Object.keys(front).length || Object.keys(side).length) {
+            if (!cancelled) bumperMapRef.current = { front, side };
+            console.info("[HandrailController] Bumper images found on AWS:", {
+              front,
+              side,
+            });
+            return;
+          }
+        } catch {
+          /* try next prefix */
+        }
+      }
+      console.warn(
+        "[HandrailController] The bumper lookup found nothing, using the fixed path",
+        `${BUMPER_ROOT}/${FRONT_BUMPER_FOLDER} and ${BUMPER_ROOT}/${SIDE_BUMPER_FOLDER}`
+      );
+    };
+
+    discover();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -161,15 +295,102 @@ const HandrailController = ({
     }
   }, [previewUrl]);
 
+  // Builds a bumper selection from the real AWS keys (or the fixed path)
+  const buildBumperSelection = (which) => {
+    const found = bumperMapRef.current[which] || {};
+    const nums = Object.keys(found)
+      .map(Number)
+      .sort((a, b) => a - b);
+
+    if (nums.length) {
+      return {
+        keys: Object.fromEntries(nums.map((n) => [n, [found[n]]])),
+      };
+    }
+
+    const folder = which === "front" ? FRONT_BUMPER_FOLDER : SIDE_BUMPER_FOLDER;
+    const images = which === "front" ? FRONT_BUMPER_IMAGES : SIDE_BUMPER_IMAGES;
+    return {
+      keys: Object.fromEntries(
+        images.map((n) => [n, [`${BUMPER_ROOT}/${folder}/${n}.png`]])
+      ),
+    };
+  };
+
+  // Fallback mode: merge the bumpers that should be ON into ONE selection
+  // (front bumper images first, then side bumper images, per view)
+  const mergeBumpers = (frontOn, sideOn) => {
+    const f = frontOn ? buildBumperSelection("front").keys : {};
+    const s = sideOn ? buildBumperSelection("side").keys : {};
+    const views = [...new Set([...Object.keys(f), ...Object.keys(s)])].sort();
+    if (!views.length) return null;
+    return {
+      keys: Object.fromEntries(
+        views.map((v) => [v, [...(f[v] || []), ...(s[v] || [])]])
+      ),
+    };
+  };
+
+  const setIssue = (which, message) =>
+    setBumperIssues((prev) => ({ ...prev, [which]: message }));
+
+  // Checks that every image of a bumper really loads from AWS
+  const verifyBumper = async (which) => {
+    const label = which === "front" ? "Front bumper" : "Side bumper";
+    const folder = which === "front" ? FRONT_BUMPER_FOLDER : SIDE_BUMPER_FOLDER;
+    const keys = Object.values(buildBumperSelection(which).keys).flat();
+
+    const results = await Promise.all(
+      keys.map(async (key) => {
+        try {
+          const r = await fetch(`/api/presign-single?key=${encodeURIComponent(key)}`);
+          if (!r.ok) return { key, ok: false };
+          const data = await r.json();
+          if (!data?.url) return { key, ok: false };
+          await new Promise((resolve, reject) => {
+            const img = new Image();
+            img.onload = resolve;
+            img.onerror = reject;
+            img.src = data.url;
+          });
+          return { key, ok: true };
+        } catch {
+          return { key, ok: false };
+        }
+      })
+    );
+
+    const bad = results.filter((r) => !r.ok);
+    if (bad.length) {
+      console.warn(`[HandrailController] ${label}: could not load from AWS:`, bad.map((b) => b.key));
+      setIssue(
+        which,
+        `${label}: ${bad.length} of ${results.length} image(s) could not be loaded from AWS (${bad
+          .map((b) => b.key.split("/").pop())
+          .join(", ")}). Check the file names inside "${folder}".`
+      );
+    } else {
+      console.info(`[HandrailController] ${label}: all ${results.length} images loaded from AWS.`);
+      setIssue(which, null);
+    }
+  };
+
   const cacheRef = useRef(presignedCache);
   cacheRef.current = presignedCache;
   const inFlightRef = useRef(new Set());
 
+  // Pre-sign every AWS image key that is currently applied
+  // (both handrails + both bumpers) so the model can load them.
   useEffect(() => {
     if (!setPresignedCache) return;
 
-    const keys = [appliedFrontHandrail, appliedSideHandrail, appliedSubHandrail]
-      .flatMap((applied) => (applied?.keys ? Object.values(applied.keys).flat() : []));
+    const keys = [
+      appliedFrontHandrail,
+      appliedSideHandrail,
+      appliedFrontBumper,
+      appliedSideBumper,
+      appliedSubHandrail,
+    ].flatMap((a) => (a?.keys ? Object.values(a.keys).flat() : []));
 
     keys.forEach((key) => {
       if (cacheRef.current[key] || inFlightRef.current.has(key)) return;
@@ -183,7 +404,14 @@ const HandrailController = ({
         .catch(() => {})
         .finally(() => inFlightRef.current.delete(key));
     });
-  }, [appliedFrontHandrail, appliedSideHandrail, appliedSubHandrail, setPresignedCache]);
+  }, [
+    appliedFrontHandrail,
+    appliedSideHandrail,
+    appliedFrontBumper,
+    appliedSideBumper,
+    appliedSubHandrail,
+    setPresignedCache,
+  ]);
 
   useEffect(() => {
     if (appliedFrontHandrail && !appliedFrontHandrail.keys && appliedFrontHandrail.style) {
@@ -202,116 +430,108 @@ const HandrailController = ({
   }, [appliedSideHandrail, applySideHandrail]);
 
   useEffect(() => {
-    if (appliedSubHandrail && !appliedSubHandrail.keys) {
-      applySubHandrail?.(makeSubSelection());
+    if (appliedFrontBumper && !appliedFrontBumper.keys) {
+      applyFrontBumper?.(buildBumperSelection("front"));
     }
-  }, [appliedSubHandrail, applySubHandrail]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appliedFrontBumper, applyFrontBumper]);
 
-  const handleMainSelect = (num) => {
+  useEffect(() => {
+    if (appliedSideBumper && !appliedSideBumper.keys) {
+      applySideBumper?.(buildBumperSelection("side"));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appliedSideBumper, applySideBumper]);
+
+  const showPreview = (num) => {
+    if (!num) return;
     setSelectedHandrail(num);
     setPreviewUrl(getLocalHandrailImage(num));
   };
 
-  // Clicking a style image:
-  //  1) shows its preview
-  //  2) applies the FRONT handrail in the first finish (Silver) from AWS
-  //  3) if the Side handrail is already on, it follows the new style
-  //     and keeps the finish it already had
+  // Applies a style + finish to ONE layer only (never touches the other)
+  const applyToLayer = (layer, style, finish) => {
+    prefsRef.current[layer] = { style, finish };
+    applyFns[layer]?.(LAYERS[layer].make(style, finish));
+    showPreview(previewNumFor(style, finish));
+  };
+
+  // The open layer (the one whose options are shown) and its OWN state
+  const layerApplied = activeLayer ? applied[activeLayer] : null;
+  const layerEnabled = !!layerApplied;
+  const layerStyle = layerApplied?.style || null;
+  const layerCategory = categoryByStyle(layerStyle);
+  const layerLabel = activeLayer ? LAYERS[activeLayer].label : "";
+  const currentFinishInfo = FINISHES.find((f) => f.finish === layerApplied?.finish);
+
+  // Clicking a style image changes the style of the OPEN layer only,
+  // in the default finish (Silver). If no layer is open, it switches the
+  // Front handrail ON with that style. The other layer is never touched.
   const handleCategoryClick = (idx) => {
-    const isOpeningNew = selectedCategory !== idx;
-    setSelectedCategory((prev) => (prev === idx ? null : idx));
+    const style = HANDRAIL_CATEGORIES[idx].label.toLowerCase();
+    const layer = activeLayer && applied[activeLayer] ? activeLayer : "front";
 
-    if (!isOpeningNew) return;
-
-    const cat = HANDRAIL_CATEGORIES[idx];
-    const style = cat.label.toLowerCase();
-
-    handleMainSelect(cat.nums[0]);
-    setActiveLayer("front");
-
-    applyFrontHandrail?.(makeFrontSelection(style, DEFAULT_FINISH.finish));
-
-    if (appliedSideHandrail) {
-      applySideHandrail?.(
-        makeSideSelection(style, appliedSideHandrail.finish || DEFAULT_FINISH.finish)
-      );
-    }
+    applyToLayer(layer, style, DEFAULT_FINISH.finish);
+    setActiveLayer(layer);
   };
 
-  const activeCategoryIndex = selectedHandrail
-    ? HANDRAIL_CATEGORIES.findIndex((cat) =>
-        cat.nums.includes(selectedHandrail)
-      )
-    : -1;
-
-  const openCategoryIndex =
-    selectedCategory !== null ? selectedCategory : activeCategoryIndex;
-
-  const selectedStyleKey =
-    openCategoryIndex !== -1 && openCategoryIndex !== null
-      ? HANDRAIL_CATEGORIES[openCategoryIndex].label.toLowerCase()
-      : null;
-
-  const handleFrontFinishSelect = (num, finish) => {
-    setSelectedHandrail(num);
-    setPreviewUrl(getLocalHandrailImage(num));
-    applyFrontHandrail?.(makeFrontSelection(selectedStyleKey, finish));
+  // Clicking a finish card changes the finish of the OPEN layer only
+  const handleFinishSelect = (finish) => {
+    if (!activeLayer || !layerStyle) return;
+    applyToLayer(activeLayer, layerStyle, finish);
   };
 
-  const handleSideFinishSelect = (num, finish) => {
-    setSelectedHandrail(num);
-    setPreviewUrl(getLocalHandrailImage(num));
-    applySideHandrail?.(makeSideSelection(selectedStyleKey, finish));
-  };
-
-  const toggleSubHandrail = () => {
-    applySubHandrail?.(subHandrailEnabled ? null : makeSubSelection());
-  };
-
-  // ── Front / Side ON-OFF toggle ──
-  // Turn a layer OFF: removes it from the model. If its options were open,
-  // they close (or move to the other layer if that one is still ON).
+  // ── Front / Side handrail ON-OFF ──
   const turnOffLayer = (layer) => {
-    if (layer === "front") applyFrontHandrail?.(null);
-    else applySideHandrail?.(null);
+    applyFns[layer]?.(null);
 
     if (activeLayer === layer) {
-      const other = layer === "front" ? (sideEnabled ? "side" : null) : (frontEnabled ? "front" : null);
-      setActiveLayer(other);
+      const other = layer === "front" ? "side" : "front";
+      setActiveLayer(applied[other] ? other : null);
     }
   };
 
-  // Click behaviour:
-  //  • layer OFF                      -> turn it ON (current style, Silver) and open its options
+  // Click behaviour (each layer only affects itself):
+  //  • layer OFF                      -> turn it ON with ITS last style/finish and open its options
   //  • layer ON but options not open  -> just open its options
   //  • layer ON and options open      -> turn it OFF and close the options
   const handleLayerToggle = (layer) => {
-    const enabled = layer === "front" ? frontEnabled : sideEnabled;
-
-    if (enabled) {
+    if (applied[layer]) {
       if (activeLayer === layer) turnOffLayer(layer);
       else setActiveLayer(layer);
       return;
     }
 
-    // Use the style that is currently open, otherwise start with the first one
-    let idx = openCategoryIndex;
-    if (idx === null || idx === undefined || idx === -1) {
-      idx = 0;
-      setSelectedCategory(0);
-    }
-    const cat = HANDRAIL_CATEGORIES[idx];
-    const style = cat.label.toLowerCase();
-
-    handleMainSelect(cat.nums[0]);
-
-    if (layer === "front") {
-      applyFrontHandrail?.(makeFrontSelection(style, DEFAULT_FINISH.finish));
-    } else {
-      applySideHandrail?.(makeSideSelection(style, DEFAULT_FINISH.finish));
-    }
+    const { style, finish } = prefsRef.current[layer];
+    applyToLayer(layer, style, finish);
     setActiveLayer(layer);
   };
+
+  // ── Bumper ON/OFF (independent from handrails and from each other) ──
+  const toggleBumper = (which) => {
+    const turningOn = which === "front" ? !frontBumperEnabled : !sideBumperEnabled;
+
+    if (hasDirectBumpers) {
+      const fn = which === "front" ? applyFrontBumper : applySideBumper;
+      fn(turningOn ? buildBumperSelection(which) : null);
+    } else if (hasSubFallback) {
+      const nextFront = which === "front" ? turningOn : frontBumperEnabled;
+      const nextSide = which === "side" ? turningOn : sideBumperEnabled;
+      applySubHandrail(mergeBumpers(nextFront, nextSide));
+    } else {
+      setIssue(
+        which,
+        `${which === "front" ? "Front" : "Side"} bumper is not connected to the model: the parent component must pass applyFrontBumper / applySideBumper (or applySubHandrail).`
+      );
+      return;
+    }
+
+    if (turningOn) verifyBumper(which);
+    else setIssue(which, null);
+  };
+
+  const toggleFrontBumper = () => toggleBumper("front");
+  const toggleSideBumper = () => toggleBumper("side");
 
   const renderStatus = (on) => (
     <div className={`hrc-tab-status ${on ? "on" : ""}`}>
@@ -320,26 +540,14 @@ const HandrailController = ({
     </div>
   );
 
-  // Which layer the finish section is currently editing
-  const layerApplied =
-    activeLayer === "front"
-      ? appliedFrontHandrail
-      : activeLayer === "side"
-      ? appliedSideHandrail
-      : null;
-  const layerEnabled = !!layerApplied;
-  const layerLabel = activeLayer === "front" ? "Front Handrail" : "Side Handrail";
-  const currentFinishInfo = FINISHES.find((f) => f.finish === layerApplied?.finish);
-
-  // Full-width finish cards (one per finish + Off)
-  const renderFinishCards = (onSelect, onOff) => {
-    if (openCategoryIndex === -1 || openCategoryIndex === null) return null;
+  // Silver / Gold / Black cards of the OPEN layer, using ITS OWN style
+  const renderFinishCards = () => {
+    if (!layerCategory) return null;
 
     return (
       <div className="hrc-finish-cards">
-        {FINISHES.map((item, i) => {
-          const num = HANDRAIL_CATEGORIES[openCategoryIndex].nums[i];
-          const isSelected = layerEnabled && layerApplied?.finish === item.finish;
+        {FINISHES.map((item) => {
+          const isSelected = layerApplied?.finish === item.finish;
 
           return (
             <div
@@ -347,9 +555,9 @@ const HandrailController = ({
               role="button"
               tabIndex={0}
               className={`hrc-finish-card ${isSelected ? "selected" : ""}`}
-              onClick={() => onSelect(num, item.finish)}
+              onClick={() => handleFinishSelect(item.finish)}
               onKeyDown={(e) =>
-                (e.key === "Enter" || e.key === " ") && onSelect(num, item.finish)
+                (e.key === "Enter" || e.key === " ") && handleFinishSelect(item.finish)
               }
             >
               <span className="hrc-finish-tag">{item.tag}</span>
@@ -367,7 +575,7 @@ const HandrailController = ({
               </div>
               <div className="hrc-finish-name">{item.name}</div>
               <div className="hrc-finish-detail">{item.detail}</div>
-              <div className="hrc-finish-style">{selectedStyleKey} profile</div>
+              <div className="hrc-finish-style">{layerStyle} profile</div>
             </div>
           );
         })}
@@ -375,19 +583,16 @@ const HandrailController = ({
         <div
           role="button"
           tabIndex={0}
-          className={`hrc-finish-card off-card ${!layerEnabled ? "selected" : ""}`}
-          onClick={onOff}
-          onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && onOff()}
+          className="hrc-finish-card off-card"
+          onClick={() => turnOffLayer(activeLayer)}
+          onKeyDown={(e) =>
+            (e.key === "Enter" || e.key === " ") && turnOffLayer(activeLayer)
+          }
         >
           <span className="hrc-finish-tag">None</span>
           <div className="swatch-button">
             <div className="hrc-finish-circle off">
               <IoClose size={22} />
-              {!layerEnabled && (
-                <div className="hrc-finish-check">
-                  <IoCheckmark size={12} />
-                </div>
-              )}
             </div>
           </div>
           <div className="hrc-finish-name">Off</div>
@@ -399,26 +604,52 @@ const HandrailController = ({
   };
 
   const renderFinishSectionBody = () => {
-    if (!activeLayer) {
+    if (!activeLayer || !layerEnabled) {
       return (
         <div className="hrc-panel-empty">
-          Turn on Front or Side Handrail above to pick a finish.
+          Turn on Front or Side Handrail above to pick a style and finish.
         </div>
       );
     }
-    if (!selectedStyleKey) {
-      return (
-        <div className="hrc-panel-empty">
-          Select a handrail style above, then choose a finish.
-        </div>
-      );
-    }
-    return renderFinishCards(
-      activeLayer === "front" ? handleFrontFinishSelect : handleSideFinishSelect,
-      // The "Off" card behaves exactly like switching the button OFF
-      () => turnOffLayer(activeLayer)
-    );
+    return renderFinishCards();
   };
+
+  const renderLayerButton = (layer, enabled) => (
+    <div
+      role="switch"
+      tabIndex={0}
+      aria-checked={enabled}
+      className={`hrc-luxury-btn hrc-tab ${activeLayer === layer ? "active" : ""}`}
+      onClick={() => handleLayerToggle(layer)}
+      onKeyDown={(e) =>
+        (e.key === "Enter" || e.key === " ") && handleLayerToggle(layer)
+      }
+    >
+      <div className="hrc-btn-glaze" />
+      <div className="hrc-tab-content">
+        <div className="hrc-btn-text">{LAYERS[layer].label}</div>
+        {renderStatus(enabled)}
+      </div>
+    </div>
+  );
+
+  // Simple ON/OFF button used for the two bumpers
+  const renderBumperButton = (label, enabled, onToggle) => (
+    <div
+      role="switch"
+      tabIndex={0}
+      aria-checked={enabled}
+      className={`hrc-luxury-btn hrc-tab ${enabled ? "active" : ""}`}
+      onClick={onToggle}
+      onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && onToggle()}
+    >
+      <div className="hrc-btn-glaze" />
+      <div className="hrc-tab-content">
+        <div className="hrc-btn-text">{label}</div>
+        {renderStatus(enabled)}
+      </div>
+    </div>
+  );
 
   return (
     <>
@@ -734,6 +965,19 @@ const HandrailController = ({
           .hrc-tab .hrc-btn-text { font-size: 8px; letter-spacing: 0.05em; }
         }
 
+        /* Shown only when a bumper has a problem */
+        .hrc-bumper-issue {
+          margin: 8px 14px 0;
+          padding: 8px 12px;
+          font-size: 10px;
+          line-height: 1.5;
+          letter-spacing: 0.04em;
+          color: #8A3B22;
+          background: #FFF4EE;
+          border: 1px solid #F0CDBB;
+          border-radius: 8px;
+        }
+
         .hrc-apply-btn {
           padding: 8px 20px;
           background: transparent;
@@ -818,12 +1062,6 @@ const HandrailController = ({
           background: linear-gradient(135deg, #F7ECD8 0%, #F0DEB8 100%);
           border: 1px solid #E7D3A8;
           border-radius: 999px;
-        }
-
-        .hrc-panel-badge.off {
-          color: #8F7A4F;
-          background: #FBF9F3;
-          border-color: #E7DFCB;
         }
 
         .hrc-panel-empty {
@@ -941,11 +1179,6 @@ const HandrailController = ({
           box-shadow: 0 0 0 3px rgba(201, 151, 78, 0.25);
         }
 
-        .hrc-finish-card.selected .hrc-finish-circle.off {
-          background: linear-gradient(135deg, #F7ECD8 0%, #F0DEB8 100%);
-          color: #5C4A26;
-        }
-
         .hrc-finish-check {
           position: absolute;
           bottom: -4px;
@@ -1048,7 +1281,9 @@ const HandrailController = ({
 
         <div className="hrc-content">
           <div className="hrc-section-label">
-            <span>SELECT HANDRAIL STYLE</span>
+            <span>
+              SELECT HANDRAIL STYLE{activeLayer && layerEnabled ? ` · ${layerLabel}` : ""}
+            </span>
           </div>
 
           {loading ? (
@@ -1061,14 +1296,13 @@ const HandrailController = ({
           ) : (
             <div className="hrc-category-grid">
               {HANDRAIL_CATEGORIES.map((cat, idx) => {
-                const isExpanded = openCategoryIndex === idx;
-                const isAppliedHere = activeCategoryIndex === idx;
+                // A style card is highlighted only for the OPEN layer's own style
+                const isActive =
+                  layerEnabled && layerStyle === cat.label.toLowerCase();
                 return (
                   <div
                     key={cat.label}
-                    className={`hrc-category-card ${
-                      isExpanded ? "expanded" : ""
-                    }`}
+                    className={`hrc-category-card ${isActive ? "expanded" : ""}`}
                     onClick={() => handleCategoryClick(idx)}
                   >
                     <div className="hrc-category-image-wrap">
@@ -1076,7 +1310,7 @@ const HandrailController = ({
                         src={getLocalHandrailImage(cat.nums[0])}
                         alt={cat.label}
                       />
-                      {isAppliedHere && (
+                      {isActive && (
                         <div className="hrc-category-check">
                           <IoCheckmark size={12} />
                         </div>
@@ -1093,79 +1327,37 @@ const HandrailController = ({
             <span>HANDRAIL OPTIONS</span>
           </div>
 
-          {/* Highlighted button = the one whose options are open below.
-              ON / OFF label = whether that handrail is on the model. */}
+          {/* Four independent buttons.
+              Front / Side Handrail: the highlighted one has its style + finish open below.
+              Front / Side Bumper: plain ON / OFF. */}
           <div className="hrc-tab-row flex items-center justify-center">
-            <div
-              role="switch"
-              tabIndex={0}
-              aria-checked={frontEnabled}
-              className={`hrc-luxury-btn hrc-tab ${
-                activeLayer === "front" ? "active" : ""
-              }`}
-              onClick={() => handleLayerToggle("front")}
-              onKeyDown={(e) =>
-                (e.key === "Enter" || e.key === " ") && handleLayerToggle("front")
-              }
-            >
-              <div className="hrc-btn-glaze" />
-              <div className="hrc-tab-content">
-                <div className="hrc-btn-text">Front Handrail</div>
-                {renderStatus(frontEnabled)}
-              </div>
-            </div>
-
-            <div
-              role="switch"
-              tabIndex={0}
-              aria-checked={sideEnabled}
-              className={`hrc-luxury-btn hrc-tab ${
-                activeLayer === "side" ? "active" : ""
-              }`}
-              onClick={() => handleLayerToggle("side")}
-              onKeyDown={(e) =>
-                (e.key === "Enter" || e.key === " ") && handleLayerToggle("side")
-              }
-            >
-              <div className="hrc-btn-glaze" />
-              <div className="hrc-tab-content">
-                <div className="hrc-btn-text">Side Handrail</div>
-                {renderStatus(sideEnabled)}
-              </div>
-            </div>
-
-            <div
-              role="switch"
-              tabIndex={0}
-              aria-checked={subHandrailEnabled}
-              className={`hrc-luxury-btn hrc-tab ${
-                subHandrailEnabled ? "active" : ""
-              }`}
-              onClick={toggleSubHandrail}
-              onKeyDown={(e) =>
-                (e.key === "Enter" || e.key === " ") && toggleSubHandrail()
-              }
-            >
-              <div className="hrc-btn-glaze" />
-              <div className="hrc-tab-content">
-                <div className="hrc-btn-text">Bumper Handrail</div>
-                {renderStatus(subHandrailEnabled)}
-              </div>
-            </div>
+            {renderLayerButton("front", frontEnabled)}
+            {renderLayerButton("side", sideEnabled)}
+            {renderBumperButton("Front Bumper", frontBumperEnabled, toggleFrontBumper)}
+            {renderBumperButton("Side Bumper", sideBumperEnabled, toggleSideBumper)}
           </div>
+
+          {bumperIssues.front && (
+            <div className="hrc-bumper-issue" role="alert">
+              {bumperIssues.front}
+            </div>
+          )}
+          {bumperIssues.side && (
+            <div className="hrc-bumper-issue" role="alert">
+              {bumperIssues.side}
+            </div>
+          )}
 
           {/* ── Finish cards: full width (one panel, for the open layer) ── */}
           <div className="hrc-finish-section">
             <div className="hrc-panel">
               <div className="hrc-panel-head">
                 <div className="hrc-panel-title">
-                  Handrail Finish{activeLayer ? ` · ${layerLabel}` : ""}
+                  Handrail Finish{activeLayer && layerEnabled ? ` · ${layerLabel}` : ""}
                 </div>
-                {activeLayer && selectedStyleKey && (
-                  <div className={`hrc-panel-badge ${layerEnabled ? "" : "off"}`}>
-                    {layerEnabled
-                      ? `${currentFinishInfo?.name || layerApplied.finish} · ${selectedStyleKey}`
-                      : "Off"}
+                {activeLayer && layerEnabled && layerStyle && (
+                  <div className="hrc-panel-badge">
+                    {currentFinishInfo?.name || layerApplied.finish} · {layerStyle}
                   </div>
                 )}
               </div>
