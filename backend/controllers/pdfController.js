@@ -48,6 +48,15 @@ const CAB = {
   maxH: 482,
 };
 
+// ─── Crash diagnostics (registered ONCE, at module level) ─────────────────
+// These only log. They do not use `req` or `res`, so they are safe here.
+// Remove them once the PDF problem is solved.
+if (!globalThis.__pdfDiagnosticsRegistered) {
+  globalThis.__pdfDiagnosticsRegistered = true;
+  process.on("uncaughtException", (e) => console.error("[PDF] UNCAUGHT EXCEPTION:", e));
+  process.on("unhandledRejection", (e) => console.error("[PDF] UNHANDLED REJECTION:", e));
+}
+
 // How the model is placed inside the dimension frame. The H1 / H2 lines are found
 // automatically from the overlay image; these numbers only control the spacing.
 // Lower number = bigger model, closer to the lines.
@@ -63,6 +72,25 @@ const DIMENSION_FIT = {
   // used only if the H1 / H2 lines can't be detected (fractions of the overlay size)
   fallback: { left: 0.07, right: 0.07, top: 0.03, bottom: 0.1 },
 };
+
+// ─── Validate that a buffer looks like a real image before Sharp touches it ─
+async function ensureValidImage(buffer, label = "image") {
+  if (!buffer || buffer.length < 8) {
+    throw new Error(`${label}: empty or too small (${buffer?.length ?? 0} bytes)`);
+  }
+  const isPng =
+    buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+  const isJpeg = buffer[0] === 0xff && buffer[1] === 0xd8;
+  const isWebp =
+    buffer[0] === 0x52 && buffer[1] === 0x49 && buffer[2] === 0x46 && buffer[3] === 0x46;
+  if (!isPng && !isJpeg && !isWebp) {
+    const head = buffer.slice(0, 48).toString("utf8").replace(/[^\x20-\x7E]/g, ".");
+    throw new Error(`${label}: unsupported format (head="${head}")`);
+  }
+  // Force Sharp to parse once so we catch truncated / corrupt files early
+  await sharp(buffer).metadata();
+  return buffer;
+}
 
 // ─── Fetch a buffer — disk for skeleton files, HTTP for S3 ───────────────
 async function fetchBuffer(urlOrPath) {
@@ -82,13 +110,22 @@ async function fetchBuffer(urlOrPath) {
 
     // Not on this server's disk (e.g. the API runs on a different machine than the
     // frontend) — try to download it from the URL the browser used instead.
-    console.warn(`[PDF] Skeleton file not on disk (PUBLIC_DIR = ${PUBLIC_DIR}): ${relativePath} — trying HTTP`);
+    console.warn(
+      `[PDF] Skeleton file not on disk (PUBLIC_DIR = ${PUBLIC_DIR}): ${relativePath} — trying HTTP`
+    );
     const httpUrl = encodeURI(decodeURI(urlOrPath));
     const fallback = await axios.get(httpUrl, {
       responseType: "arraybuffer",
       maxRedirects: 5,
       timeout: 15000,
+      validateStatus: () => true,
     });
+    console.warn(
+      `[PDF] HTTP ${fallback.status} ${fallback.headers["content-type"] || "?"} for ${httpUrl.slice(0, 120)} (${fallback.data?.byteLength ?? 0} bytes)`
+    );
+    if (fallback.status !== 200) {
+      throw new Error(`HTTP ${fallback.status} while fetching ${relativePath}`);
+    }
     return Buffer.from(fallback.data, "binary");
   }
 
@@ -96,7 +133,14 @@ async function fetchBuffer(urlOrPath) {
     responseType: "arraybuffer",
     maxRedirects: 5,
     timeout: 15000,
+    validateStatus: () => true,
   });
+  if (response.status !== 200) {
+    console.warn(
+      `[PDF] HTTP ${response.status} ${response.headers["content-type"] || "?"} for ${String(urlOrPath).slice(0, 120)} (${response.data?.byteLength ?? 0} bytes)`
+    );
+    throw new Error(`HTTP ${response.status} while fetching ${String(urlOrPath).slice(0, 80)}`);
+  }
   return Buffer.from(response.data, "binary");
 }
 
@@ -116,6 +160,12 @@ async function loadDimensionOverlay(pageIndex) {
   }
 
   const buffer = await fs.promises.readFile(filePath);
+  try {
+    await ensureValidImage(buffer, file);
+  } catch (err) {
+    console.warn(`[PDF] Dimension image invalid (${file}):`, err.message);
+    return null;
+  }
   overlayCache.set(filePath, buffer);
   return buffer;
 }
@@ -132,6 +182,7 @@ async function compositeBuffers(buffers) {
     const layers = await Promise.all(
       buffers.slice(1).map(async (buf, idx) => {
         try {
+          await ensureValidImage(buf, `layer ${idx + 1}`);
           const meta = await sharp(buf).metadata();
           if (meta.width === width && meta.height === height) return { input: buf, blend: "over" };
           const resized = await sharp(buf)
@@ -154,6 +205,7 @@ async function compositeBuffers(buffers) {
   let base = await sharp(buffers[0]).png().toBuffer();
   for (let i = 1; i < buffers.length; i++) {
     try {
+      await ensureValidImage(buffers[i], `layer ${i}`);
       const overlay = await sharp(buffers[i])
         .resize(width, height, { fit: "fill", kernel: "lanczos3" })
         .png()
@@ -169,6 +221,24 @@ async function compositeBuffers(buffers) {
   }
 
   return base;
+}
+
+// ─── Downscale big renders so the PDF (and the download) stays small ──────
+// The PDF pages are white, so the transparent background is flattened onto white
+// and saved as a JPEG. A transparent PNG makes PDFKit store a second hidden
+// "alpha" image per picture, which is what made the file about 11 MB.
+async function shrinkForPdf(buffer, maxSide = 1500) {
+  if (!buffer) return buffer;
+  try {
+    return await sharp(buffer)
+      .flatten({ background: "#ffffff" })
+      .resize({ width: maxSide, height: maxSide, fit: "inside", withoutEnlargement: true })
+      .jpeg({ quality: 88, mozjpeg: true })
+      .toBuffer();
+  } catch (err) {
+    console.warn("[PDF] shrinkForPdf failed, using the original image:", err.message);
+    return buffer;
+  }
 }
 
 // ─── Read raw RGBA + alpha bounds ─────────────────────────────────────────
@@ -238,10 +308,16 @@ async function fitModelIntoDimensionFrame(modelBuffer, overlayBuffer) {
   let h1 = -1;
   let h2 = -1;
   for (let x = 0; x < OW; x++) {
-    if (ob.columnCount[x] >= tall) { h1 = x; break; }
+    if (ob.columnCount[x] >= tall) {
+      h1 = x;
+      break;
+    }
   }
   for (let x = OW - 1; x >= 0; x--) {
-    if (ob.columnCount[x] >= tall) { h2 = x; break; }
+    if (ob.columnCount[x] >= tall) {
+      h2 = x;
+      break;
+    }
   }
 
   let rectLeft;
@@ -524,6 +600,14 @@ const FINISH_INDEX = { silver: 0, golden: 1, gold: 1, black: 2 };
 const FINISH_LABELS = { silver: "Silver", golden: "Gold", gold: "Gold", black: "Black" };
 const LIGHT_LOCAL_ICONS = ["lights/yellow.png", "lights/white.png"];
 
+// Bumper images on AWS (bucket project-elevator-2026):
+//   SubMaterial/bumper/frontbumper/1.png, 2.png        (views 1, 2)
+//   SubMaterial/bumper/sidebumper/1.png, 2.png, 3.png  (views 1, 2, 3)
+// Used only if the frontend sends the bumper selection without its keys.
+const BUMPER_ROOT = "SubMaterial/bumper";
+const FRONT_BUMPER_IMAGES = [1, 2];
+const SIDE_BUMPER_IMAGES = [1, 2, 3];
+
 const pad2 = (n) => String(n).padStart(2, "0");
 
 const prettify = (value) =>
@@ -573,7 +657,17 @@ function swatchKeyForPanel(applied, panelNum) {
 
 // ─── Turn whatever details are stored on an applied material into text lines ──
 const SKIP_DETAIL_KEYS = new Set([
-  "keyPrefix", "url", "image", "img", "imageUrl", "thumbnail", "thumb", "src", "key", "keys", "presignedUrl",
+  "keyPrefix",
+  "url",
+  "image",
+  "img",
+  "imageUrl",
+  "thumbnail",
+  "thumb",
+  "src",
+  "key",
+  "keys",
+  "presignedUrl",
 ]);
 
 function describeApplied(applied) {
@@ -656,6 +750,45 @@ function buildSplitHandrailItem(kind, applied) {
   };
 }
 
+// ─── Bumper keys ──────────────────────────────────────────────────────────
+// A bumper selection from the frontend looks like { keys: { 1: [key], 2: [key] } }.
+// If it arrives without keys (e.g. just `true`), build the keys from the known
+// AWS folders instead.
+function bumperKeysByView(kind, applied) {
+  if (!applied) return {};
+  if (applied.keys && typeof applied.keys === "object") return applied.keys;
+
+  const folder = kind === "Front" ? "frontbumper" : "sidebumper";
+  const images = kind === "Front" ? FRONT_BUMPER_IMAGES : SIDE_BUMPER_IMAGES;
+  return Object.fromEntries(images.map((n) => [n, [`${BUMPER_ROOT}/${folder}/${n}.png`]]));
+}
+
+// All bumper keys that belong to one view (1 = front, 2 = straight, 3 = back)
+function bumperKeysForView(sel, viewNumber) {
+  const out = [];
+  [
+    ["Front", sel.appliedFrontBumper],
+    ["Side", sel.appliedSideBumper],
+  ].forEach(([kind, applied]) => {
+    const keys = bumperKeysByView(kind, applied)[viewNumber];
+    if (Array.isArray(keys)) out.push(...keys);
+  });
+  return out;
+}
+
+function buildBumperItem(kind, applied) {
+  if (!applied) return null;
+  const byView = bumperKeysByView(kind, applied);
+  const firstKey = byView[1]?.[0] || Object.values(byView).flat()[0] || null;
+
+  return {
+    heading: `${kind} Bumper`,
+    shortRef: `${kind} bumper`,
+    lines: [`Placement: ${kind} Bumper`, `Images: ${Object.keys(byView).length} view(s)`, "Status: On"],
+    image: { key: firstKey },
+  };
+}
+
 function buildSections(sel, layerUrls = []) {
   const sections = [];
 
@@ -665,6 +798,8 @@ function buildSections(sel, layerUrls = []) {
   const handrails = [
     buildSplitHandrailItem("Front", sel.appliedFrontHandrail),
     buildSplitHandrailItem("Side", sel.appliedSideHandrail),
+    buildBumperItem("Front", sel.appliedFrontBumper),
+    buildBumperItem("Side", sel.appliedSideBumper),
   ].filter(Boolean);
 
   if (sel.appliedSubHandrail) {
@@ -731,7 +866,11 @@ function buildSections(sel, layerUrls = []) {
 
   // Letters A, B, C… run across every item, panels first
   let n = 0;
-  sections.forEach((section) => section.items.forEach((item) => { item.letter = letterFor(n++); }));
+  sections.forEach((section) =>
+    section.items.forEach((item) => {
+      item.letter = letterFor(n++);
+    })
+  );
   return sections;
 }
 
@@ -761,7 +900,39 @@ async function presignKey(req, key) {
   }
 }
 
-// Crop transparent margins and put the picture on a light background
+// ─── Bumper layers for one view ───────────────────────────────────────────
+// Loads each bumper image from AWS so it is drawn on the model in the PDF.
+// Skips a key that the frontend already included in this view's layer URLs,
+// so nothing is drawn twice.
+async function loadBumperLayers(req, keys, existingUrls = []) {
+  if (!keys.length) return [];
+
+  const existingKeys = new Set(
+    (existingUrls || []).filter((u) => typeof u === "string").map((u) => urlPathKey(u))
+  );
+
+  const results = await Promise.all(
+    keys.map(async (key) => {
+      if (existingKeys.has(key)) return null; // already part of the render
+      try {
+        const url = await presignKey(req, key);
+        if (!url) throw new Error("presign failed");
+        const buf = await fetchBuffer(url);
+        await ensureValidImage(buf, key);
+        console.log(`[PDF] Bumper layer added: ${key}`);
+        return buf;
+      } catch (err) {
+        console.warn(`[PDF] Bumper layer failed (${key}):`, err.message);
+        return null;
+      }
+    })
+  );
+
+  return results.filter(Boolean);
+}
+
+// Crop transparent margins, put the picture on a light background and save it
+// as a small JPEG (swatches don't need transparency or full resolution)
 async function prepareForPdf(buffer) {
   try {
     const raw = await readRaw(buffer);
@@ -775,7 +946,11 @@ async function prepareForPdf(buffer) {
         height: b.maxY - b.minY + 1,
       });
     }
-    return await img.flatten({ background: IMAGE_BG }).png().toBuffer();
+    return await img
+      .flatten({ background: IMAGE_BG })
+      .resize({ width: 700, height: 700, fit: "inside", withoutEnlargement: true })
+      .jpeg({ quality: 85 })
+      .toBuffer();
   } catch {
     return buffer;
   }
@@ -789,7 +964,9 @@ async function loadItemImage(req, image) {
     const filePath = path.join(PUBLIC_DIR, image.local);
     if (filePath.startsWith(PUBLIC_DIR) && fs.existsSync(filePath)) {
       try {
-        return await prepareForPdf(await fs.promises.readFile(filePath));
+        const buf = await fs.promises.readFile(filePath);
+        await ensureValidImage(buf, image.local);
+        return await prepareForPdf(buf);
       } catch (err) {
         console.warn(`[PDF] Local image failed (${image.local}):`, err.message);
       }
@@ -799,7 +976,9 @@ async function loadItemImage(req, image) {
   // 2) a ready-to-use URL the frontend already sent
   if (image.url) {
     try {
-      return await prepareForPdf(await fetchBuffer(image.url));
+      const buf = await fetchBuffer(image.url);
+      await ensureValidImage(buf, urlPathKey(image.url) || "layer-url");
+      return await prepareForPdf(buf);
     } catch (err) {
       console.warn(`[PDF] Layer URL failed (${urlPathKey(image.url)}):`, err.message);
     }
@@ -811,7 +990,9 @@ async function loadItemImage(req, image) {
     const url = await presignKey(req, key);
     if (!url) continue;
     try {
-      return await prepareForPdf(await fetchBuffer(url));
+      const buf = await fetchBuffer(url);
+      await ensureValidImage(buf, key);
+      return await prepareForPdf(buf);
     } catch (err) {
       console.warn(`[PDF] S3 image failed (${key}):`, err.message);
     }
@@ -1037,6 +1218,13 @@ async function drawConfigurationPages(doc, { req, selections, layerUrls, modelBu
 // Main handler
 // ══════════════════════════════════════════════════════════════════════════
 export const generateModelPDF = async (req, res) => {
+  // ── Diagnostics: these two lines belong HERE, inside the handler, because
+  //    `res` only exists once a request arrives. Remove when the issue is solved.
+  console.log("[PDF] request received");
+  res.on("close", () => {
+    console.log(`[PDF] connection closed — response finished normally: ${res.writableFinished}`);
+  });
+
   const startedAt = Date.now();
   try {
     const {
@@ -1058,6 +1246,8 @@ export const generateModelPDF = async (req, res) => {
       appliedSubHandrail,
       appliedFrontHandrail,
       appliedSideHandrail,
+      appliedFrontBumper,
+      appliedSideBumper,
       appliedCeiling,
       appliedFloor,
       appliedLight,
@@ -1068,25 +1258,47 @@ export const generateModelPDF = async (req, res) => {
       return res.status(400).json({ message: "No image groups provided" });
     }
 
+    console.log(
+      `[PDF] bumpers in request → front: ${appliedFrontBumper ? "yes" : "no"}, side: ${appliedSideBumper ? "yes" : "no"}`
+    );
+
     const viewGroups = imageUrlsGroups.slice(0, 3);
 
     // Composite the layered renders for each view, then fit the model inside that
     // page's dimension frame (front.png / straight.png / back.png).
+    // Every image is downscaled before it goes into the PDF, so the file stays small.
     const compositeImages = [];
     const plainModels = []; // model only (no dimension frame) — used on the overview page
     for (let i = 0; i < viewGroups.length; i++) {
-      const results = await Promise.allSettled(viewGroups[i].map((url) => fetchBuffer(url)));
+      const results = await Promise.allSettled(
+        viewGroups[i].map(async (url) => {
+          const buf = await fetchBuffer(url);
+          return ensureValidImage(buf, `view${i + 1}-layer`);
+        })
+      );
       const buffers = results.filter((r) => r.status === "fulfilled").map((r) => r.value);
 
       const failed = results
         .map((r, idx) => ({ r, idx }))
         .filter(({ r }) => r.status === "rejected");
       if (failed.length) {
-        console.warn(`[PDF] View ${i + 1}: ${failed.length} of ${results.length} layers could not be loaded`);
+        console.warn(
+          `[PDF] View ${i + 1}: ${failed.length} of ${results.length} layers could not be loaded`
+        );
         failed.slice(0, 10).forEach(({ r, idx }) =>
-          console.warn(`[PDF]   layer ${idx}: ${String(viewGroups[i][idx]).slice(0, 110)} → ${r.reason?.message}`)
+          console.warn(
+            `[PDF]   layer ${idx}: ${String(viewGroups[i][idx]).slice(0, 110)} → ${r.reason?.message}`
+          )
         );
       }
+
+      // Front / side bumper images for this view go on top of the other layers
+      const bumperBuffers = await loadBumperLayers(
+        req,
+        bumperKeysForView({ appliedFrontBumper, appliedSideBumper }, i + 1),
+        viewGroups[i]
+      );
+      buffers.push(...bumperBuffers);
 
       if (!buffers.length) {
         compositeImages.push(null);
@@ -1095,19 +1307,20 @@ export const generateModelPDF = async (req, res) => {
       }
 
       const modelImage = await compositeBuffers(buffers);
-      plainModels.push(modelImage);
+      plainModels.push(await shrinkForPdf(modelImage));
       const dimensionOverlay = await loadDimensionOverlay(i);
 
       if (!dimensionOverlay) {
-        compositeImages.push(modelImage);
+        compositeImages.push(await shrinkForPdf(modelImage));
         continue;
       }
 
       try {
-        compositeImages.push(await fitModelIntoDimensionFrame(modelImage, dimensionOverlay));
+        const framed = await fitModelIntoDimensionFrame(modelImage, dimensionOverlay);
+        compositeImages.push(await shrinkForPdf(framed, 1800));
       } catch (err) {
         console.warn(`[PDF] Could not fit dimension frame on page ${i + 1}:`, err.message);
-        compositeImages.push(modelImage);
+        compositeImages.push(await shrinkForPdf(modelImage));
       }
     }
 
@@ -1121,6 +1334,9 @@ export const generateModelPDF = async (req, res) => {
       doc.on("end", resolve);
       doc.on("error", reject);
     });
+    // Avoid an unhandled rejection crashing Node; the real error is still thrown
+    // at `await pdfFinished` below and handled by the catch block.
+    pdfFinished.catch(() => {});
 
     for (let i = 0; i < viewGroups.length; i++) {
       const openingOption = OPENING_LABELS[selectedView] || OPENING_LABELS[i + 1] || "Front";
@@ -1155,6 +1371,8 @@ export const generateModelPDF = async (req, res) => {
           appliedSubHandrail,
           appliedFrontHandrail,
           appliedSideHandrail,
+          appliedFrontBumper,
+          appliedSideBumper,
           appliedCeiling,
           appliedFloor,
           appliedLight,
@@ -1173,11 +1391,15 @@ export const generateModelPDF = async (req, res) => {
     await pdfFinished;
 
     const pdfBuffer = Buffer.concat(chunks);
+    res.status(200);
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="${(modelName || "Elevator-Design").replace(/[^a-z0-9\-_]/gi, "_")}.pdf"`
     );
+    // no-transform stops compression middleware from changing the body after
+    // Content-Length has been set (a common cause of ERR_FAILED on a 200 response)
+    res.setHeader("Cache-Control", "no-store, no-transform");
     res.setHeader("Content-Length", pdfBuffer.length);
     res.end(pdfBuffer);
     console.log(`[PDF] Sent ${(pdfBuffer.length / 1024).toFixed(0)} KB in ${Date.now() - startedAt} ms`);
