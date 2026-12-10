@@ -24,6 +24,35 @@ async function presign(key) {
   }
 }
 
+// ─── Bumpers: front and side are always handled SEPARATELY ────────────────
+// Every image key is classified by its own AWS path (…/frontbumper/… or
+// …/sidebumper/…), so one bumper can never turn into the other.
+const FRONT_BUMPER_RE = /front[\s_-]?bumper/i;
+const SIDE_BUMPER_RE = /side[\s_-]?bumper/i;
+const isBumperKey = (k) => FRONT_BUMPER_RE.test(k) || SIDE_BUMPER_RE.test(k);
+
+// Splits whatever the app holds into a front-bumper and a side-bumper selection.
+// A bumper that is OFF comes back as null.
+function splitBumpers({ appliedFrontBumper, appliedSideBumper, appliedSubHandrail }) {
+  const sources = [appliedFrontBumper, appliedSideBumper, appliedSubHandrail];
+
+  const pick = (re) => {
+    const keys = {};
+    sources.forEach((src) => {
+      Object.entries(src?.keys || {}).forEach(([view, list]) => {
+        (list || []).forEach((key) => {
+          if (!re.test(key)) return;
+          keys[view] = keys[view] || [];
+          if (!keys[view].includes(key)) keys[view].push(key);
+        });
+      });
+    });
+    return Object.keys(keys).length ? { keys } : null;
+  };
+
+  return { front: pick(FRONT_BUMPER_RE), side: pick(SIDE_BUMPER_RE) };
+}
+
 async function buildViewUrls({
   viewNum,
   config,
@@ -34,9 +63,11 @@ async function buildViewUrls({
   appliedFloor,
   appliedLight,
   appliedDoor,
-  origin,  // { keys } | null            (set by HandrailController)
-  appliedFrontHandrail,   // ← new
-  appliedSideHandrail,    // ← new
+  origin,
+  appliedFrontHandrail,
+  appliedSideHandrail,
+  frontBumper, // { keys } | null  (null = front bumper is OFF)
+  sideBumper, // { keys } | null  (null = side bumper is OFF)
 }) {
   const urls = [];
   const layers = config.skeletonViews?.[viewNum] || [];
@@ -44,7 +75,9 @@ async function buildViewUrls({
 
   console.log(`[BuildView] View ${viewNum}: ${layers.length} skeleton layers`);
   console.log(`[BuildView] appliedMaterials zones:`, Object.keys(appliedMaterials || {}));
-  console.log(`[BuildView] overlays — handrail:${appliedHandrail} ceiling:${appliedCeiling} floor:${appliedFloor} light:${appliedLight} subhandrail:${appliedSubHandrail} door:${appliedDoor}`);
+  console.log(
+    `[BuildView] overlays — handrail:${appliedHandrail} ceiling:${appliedCeiling} floor:${appliedFloor} light:${appliedLight} subhandrail:${!!appliedSubHandrail} frontBumper:${!!frontBumper} sideBumper:${!!sideBumper} door:${appliedDoor}`
+  );
 
   // ── 1. Skeleton layers with material substitution ──
   for (const layer of layers) {
@@ -75,7 +108,9 @@ async function buildViewUrls({
           urls.push(matUrl);
           continue;
         } else {
-          console.warn(`[BuildView] Material presign failed, falling back to skeleton. Key: ${materialKey}`);
+          console.warn(
+            `[BuildView] Material presign failed, falling back to skeleton. Key: ${materialKey}`
+          );
         }
       }
     }
@@ -111,9 +146,13 @@ async function buildViewUrls({
     }
   }
 
+  // ── Old single sub-handrail ──
+  // Bumper images that may be stored inside it are skipped here, because the
+  // front / side bumpers are added on their own below.
   if (appliedSubHandrail) {
-    if (appliedSubHandrail.keys?.[viewNum]) {
-      for (const key of appliedSubHandrail.keys[viewNum]) {
+    if (appliedSubHandrail.keys) {
+      for (const key of appliedSubHandrail.keys[viewNum] || []) {
+        if (isBumperKey(key)) continue;
         const url = await presign(key);
         if (url) urls.push(url);
         else console.warn(`[BuildView] SubHandrail MISSING: ${key}`);
@@ -124,6 +163,15 @@ async function buildViewUrls({
       const url = await presign(key);
       if (url) urls.push(url);
       else console.warn(`[BuildView] SubHandrail MISSING: ${key}`);
+    }
+  }
+
+  // ── Front bumper and Side bumper: each one ONLY when it is ON ──
+  for (const bumper of [frontBumper, sideBumper]) {
+    for (const key of bumper?.keys?.[viewNum] || []) {
+      const url = await presign(key);
+      if (url) urls.push(url);
+      else console.warn(`[BuildView] Bumper MISSING: ${key}`);
     }
   }
 
@@ -148,13 +196,6 @@ async function buildViewUrls({
     else console.warn(`[BuildView] Light MISSING: ${key}`);
   }
 
-  if (appliedSubHandrail) {
-    const key = `SubMaterial/subhandrail/V${viewNum}/${viewNum}.png`;
-    const url = await presign(key);
-    if (url) urls.push(url);
-    else console.warn(`[BuildView] SubHandrail MISSING: ${key}`);
-  }
-
   // Door — only view 3, no view number in key
   if (appliedDoor && viewNum === 3) {
     const key = `SubMaterial/doors/${appliedDoor}.png`;
@@ -174,9 +215,11 @@ const Review = ({
   selectedView,
   subprojectId,
   appliedMaterials,
-appliedFrontHandrail,   // ← add
+  appliedFrontHandrail,
   appliedSideHandrail,
   appliedSubHandrail,
+  appliedFrontBumper, // optional – pass it if your parent holds it
+  appliedSideBumper, // optional – pass it if your parent holds it
   appliedCeiling,
   appliedFloor,
   appliedLight,
@@ -185,7 +228,7 @@ appliedFrontHandrail,   // ← add
   const [isOpen, setIsOpen] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
 
-  // ── New: real, controlled fields for the PDF's info panel ──────────────
+  // ── Real, controlled fields for the PDF's info panel ───────────────────
   const [projectName, setProjectName] = useState("");
   const [dimensions, setDimensions] = useState({ D1: "", W1: "", H1: "", H2: "" });
   const [showDimensions, setShowDimensions] = useState(false);
@@ -218,12 +261,20 @@ appliedFrontHandrail,   // ← add
       return;
     }
 
+    // Front bumper and side bumper, each one separate (null = OFF)
+    const { front: frontBumper, side: sideBumper } = splitBumpers({
+      appliedFrontBumper,
+      appliedSideBumper,
+      appliedSubHandrail,
+    });
+
     console.log("=== PDF DOWNLOAD INITIATED ===");
     console.log("selectedModelId:", selectedModelId);
-   console.log("appliedFrontHandrail:", appliedFrontHandrail);
-console.log("appliedSideHandrail:", appliedSideHandrail);
-console.log("appliedSubHandrail:", appliedSubHandrail);
+    console.log("appliedFrontHandrail:", appliedFrontHandrail);
+    console.log("appliedSideHandrail:", appliedSideHandrail);
     console.log("appliedSubHandrail:", appliedSubHandrail);
+    console.log("frontBumper:", frontBumper);
+    console.log("sideBumper:", sideBumper);
     console.log("appliedCeiling:", appliedCeiling);
     console.log("appliedFloor:", appliedFloor);
     console.log("appliedLight:", appliedLight);
@@ -240,9 +291,11 @@ console.log("appliedSubHandrail:", appliedSubHandrail);
           viewNum,
           config,
           appliedMaterials: appliedMaterials || {},
-        appliedFrontHandrail,
-appliedSideHandrail,
-appliedSubHandrail,
+          appliedFrontHandrail,
+          appliedSideHandrail,
+          appliedSubHandrail,
+          frontBumper,
+          sideBumper,
           appliedCeiling,
           appliedFloor,
           appliedLight,
@@ -289,9 +342,12 @@ appliedSubHandrail,
           designId: subprojectId,
           userEmail,
           appliedMaterials,
-        appliedFrontHandrail,
-appliedSideHandrail,
-appliedSubHandrail,
+          appliedFrontHandrail,
+          appliedSideHandrail,
+          appliedSubHandrail,
+          // null = that bumper is OFF, so the server will not draw it
+          appliedFrontBumper: frontBumper,
+          appliedSideBumper: sideBumper,
           appliedCeiling,
           appliedFloor,
           appliedLight,
@@ -322,8 +378,8 @@ appliedSubHandrail,
 
   return (
     <>
-   <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@300;400;500&family=Jost:wght=200;300;400;500&display=swap');
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@300;400;500&family=Jost:wght@200;300;400;500&display=swap');
 
         .review-root {
           font-family: 'Jost', sans-serif;
@@ -333,7 +389,7 @@ appliedSubHandrail,
         }
 
         .review-header {
-            display: flex;
+          display: flex;
           align-items: center;
           justify-content: space-between;
           padding: 7px 24px;
@@ -605,7 +661,7 @@ appliedSubHandrail,
           border-color: #D1CDBC;
           cursor: not-allowed;
         }
-        
+
         .review-luxury-btn:disabled .review-btn-text {
           color: #A39F8E;
         }
@@ -648,10 +704,12 @@ appliedSubHandrail,
         {/* Header */}
         <div className="review-header">
           <div className="">
-          <div className="review-header-title">DESIGN REVIEW</div>
-          <div className="text-[11px] text-[#AA9154] tracking-[0.15em] font-light">Please customize the Elevator dimension, quantity and details.</div>
+            <div className="review-header-title">DESIGN REVIEW</div>
+            <div className="text-[11px] text-[#AA9154] tracking-[0.15em] font-light">
+              Please customize the Elevator dimension, quantity and details.
+            </div>
           </div>
-          <div style={{ fontSize: 9, letterSpacing: '0.25em', color: '#d4a843', fontWeight: 600 }}>
+          <div style={{ fontSize: 9, letterSpacing: "0.25em", color: "#d4a843", fontWeight: 600 }}>
             FINAL SUMMARY
           </div>
         </div>
@@ -663,7 +721,9 @@ appliedSubHandrail,
 
           {/* PROJECT NAME */}
           <div className="review-section">
-            <div className="review-section-label"><span>PROJECT / JOB NAME</span></div>
+            <div className="review-section-label">
+              <span>PROJECT / JOB NAME</span>
+            </div>
             <div className="p-2">
               <input
                 type="text"
@@ -680,7 +740,9 @@ appliedSubHandrail,
 
           {/* DIMENSIONS */}
           <div className="review-section">
-            <div className="review-section-label"><span>DIMENSIONS</span></div>
+            <div className="review-section-label">
+              <span>DIMENSIONS</span>
+            </div>
             <div className="p-2 space-y-4">
               <p className="text-xs text-[#B88E2F] italic">
                 Dimensions are not mandatory at this stage to complete your design. However, you will need to provide them to request an 'Advanced Download'. You can do this now or in the future.
@@ -793,7 +855,6 @@ appliedSubHandrail,
                     <option value="">Select an Option</option>
                     <option value="Stainless Steel">Stainless Steel</option>
                     <option value="Painted Steel">Wood</option>
-                   
                   </select>
                 </div>
 
@@ -816,11 +877,12 @@ appliedSubHandrail,
               </div>
             </div>
           )}
-          
 
           {/* WRAP-UP */}
           <div className="review-section mt-2">
-            <div className="review-section-label"><span>SPECIFICATION VERIFICATION</span></div>
+            <div className="review-section-label">
+              <span>SPECIFICATION VERIFICATION</span>
+            </div>
             <div className="p-2 text-center">
               <p className="text-[9px] text-[#8a8680] mb-2 leading-relaxed tracking-wider uppercase">
                 All parameters auto-saved to cloud repository.<br />

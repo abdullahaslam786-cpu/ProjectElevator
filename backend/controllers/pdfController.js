@@ -750,35 +750,85 @@ function buildSplitHandrailItem(kind, applied) {
   };
 }
 
-// ─── Bumper keys ──────────────────────────────────────────────────────────
-// A bumper selection from the frontend looks like { keys: { 1: [key], 2: [key] } }.
-// If it arrives without keys (e.g. just `true`), build the keys from the known
-// AWS folders instead.
-function bumperKeysByView(kind, applied) {
-  if (!applied) return {};
-  if (applied.keys && typeof applied.keys === "object") return applied.keys;
+// ─── Bumper selection: FRONT and SIDE are decided separately ─────────────
+// Each key is classified by its own AWS path (…/frontbumper/… or …/sidebumper/…),
+// not by which request field it arrived in. So a front bumper can never turn into
+// a side bumper (or the other way round), even if the frontend sends the same
+// object in both fields.
+const FRONT_BUMPER_RE = /front[\s_-]?bumper/i;
+const SIDE_BUMPER_RE = /side[\s_-]?bumper/i;
 
-  const folder = kind === "Front" ? "frontbumper" : "sidebumper";
-  const images = kind === "Front" ? FRONT_BUMPER_IMAGES : SIDE_BUMPER_IMAGES;
+// Is this bumper switched ON? (null / false / {} / {keys:{}} all mean OFF)
+function isBumperOn(applied) {
+  if (!applied) return false;
+  if (applied === true) return true;
+  if (typeof applied !== "object") return false;
+  if (applied.enabled === false || applied.on === false) return false;
+  if (applied.keys && typeof applied.keys === "object") {
+    return Object.values(applied.keys).flat().length > 0;
+  }
+  return Object.keys(applied).length > 0;
+}
+
+// Known AWS folders, used only when a bumper is ON but sent without its keys
+function folderKeys(kind) {
+  const folder = kind === "front" ? "frontbumper" : "sidebumper";
+  const images = kind === "front" ? FRONT_BUMPER_IMAGES : SIDE_BUMPER_IMAGES;
   return Object.fromEntries(images.map((n) => [n, [`${BUMPER_ROOT}/${folder}/${n}.png`]]));
 }
 
-// All bumper keys that belong to one view (1 = front, 2 = straight, 3 = back)
-function bumperKeysForView(sel, viewNumber) {
-  const out = [];
+// → { front: { "1": [key], "2": [key] }, side: { "1": [key], ... } }
+// A side with no keys at all means that bumper is OFF.
+function resolveBumpers(sel) {
+  const out = { front: {}, side: {} };
+  const add = (bucket, view, key) => {
+    const list = (bucket[view] = bucket[view] || []);
+    if (!list.includes(key)) list.push(key);
+  };
+
   [
-    ["Front", sel.appliedFrontBumper],
-    ["Side", sel.appliedSideBumper],
+    ["front", sel.appliedFrontBumper],
+    ["side", sel.appliedSideBumper],
+    ["sub", sel.appliedSubHandrail], // old single bumper button / merged selection
   ].forEach(([kind, applied]) => {
-    const keys = bumperKeysByView(kind, applied)[viewNumber];
-    if (Array.isArray(keys)) out.push(...keys);
+    if (!isBumperOn(applied)) return;
+
+    const byView =
+      typeof applied === "object" && applied.keys && typeof applied.keys === "object"
+        ? applied.keys
+        : null;
+
+    if (byView) {
+      Object.entries(byView).forEach(([view, keys]) => {
+        (Array.isArray(keys) ? keys : []).forEach((key) => {
+          if (FRONT_BUMPER_RE.test(key)) add(out.front, view, key);
+          else if (SIDE_BUMPER_RE.test(key)) add(out.side, view, key);
+          else if (kind === "front" || kind === "side") add(out[kind], view, key); // unknown path: trust the field name
+        });
+      });
+    } else if (kind === "front" || kind === "side") {
+      Object.entries(folderKeys(kind)).forEach(([view, keys]) =>
+        keys.forEach((key) => add(out[kind], view, key))
+      );
+    }
   });
+
   return out;
 }
 
-function buildBumperItem(kind, applied) {
-  if (!applied) return null;
-  const byView = bumperKeysByView(kind, applied);
+// All bumper keys that belong to one view (1 = front, 2 = straight, 3 = back)
+function bumperKeysForView(bumpers, viewNumber) {
+  return [...(bumpers.front[viewNumber] || []), ...(bumpers.side[viewNumber] || [])];
+}
+
+// True when the old "sub handrail" selection only contains bumper images
+function isBumperOnlySub(sub) {
+  const keys = Object.values(sub?.keys || {}).flat();
+  return keys.length > 0 && keys.every((k) => FRONT_BUMPER_RE.test(k) || SIDE_BUMPER_RE.test(k));
+}
+
+function buildBumperItem(kind, byView) {
+  if (!byView || !Object.keys(byView).length) return null; // that bumper is OFF
   const firstKey = byView[1]?.[0] || Object.values(byView).flat()[0] || null;
 
   return {
@@ -798,11 +848,11 @@ function buildSections(sel, layerUrls = []) {
   const handrails = [
     buildSplitHandrailItem("Front", sel.appliedFrontHandrail),
     buildSplitHandrailItem("Side", sel.appliedSideHandrail),
-    buildBumperItem("Front", sel.appliedFrontBumper),
-    buildBumperItem("Side", sel.appliedSideBumper),
+    buildBumperItem("Front", sel.bumpers?.front),
+    buildBumperItem("Side", sel.bumpers?.side),
   ].filter(Boolean);
 
-  if (sel.appliedSubHandrail) {
+  if (sel.appliedSubHandrail && !isBumperOnlySub(sel.appliedSubHandrail)) {
     handrails.push({
       heading: "Secondary Perimeter Guard",
       shortRef: "Perimeter guard",
@@ -1258,11 +1308,39 @@ export const generateModelPDF = async (req, res) => {
       return res.status(400).json({ message: "No image groups provided" });
     }
 
+    // Front and side bumper are resolved on their own (see resolveBumpers)
+    const bumpers = resolveBumpers({ appliedFrontBumper, appliedSideBumper, appliedSubHandrail });
+    const frontBumperOn = Object.keys(bumpers.front).length > 0;
+    const sideBumperOn = Object.keys(bumpers.side).length > 0;
+
     console.log(
-      `[PDF] bumpers in request → front: ${appliedFrontBumper ? "yes" : "no"}, side: ${appliedSideBumper ? "yes" : "no"}`
+      "[PDF] bumpers received:",
+      JSON.stringify({ front: appliedFrontBumper ?? null, side: appliedSideBumper ?? null }).slice(0, 400)
+    );
+    console.log(
+      `[PDF] bumpers resolved → front: ${frontBumperOn ? "ON" : "off"}, side: ${sideBumperOn ? "ON" : "off"}`
     );
 
-    const viewGroups = imageUrlsGroups.slice(0, 3);
+    // If the frontend sent the bumper fields, they decide what is drawn: a bumper
+    // layer that is already inside the layer URLs but is switched OFF is removed.
+    const bumperInfoSent =
+      req.body.appliedFrontBumper !== undefined || req.body.appliedSideBumper !== undefined;
+
+    const viewGroups = imageUrlsGroups.slice(0, 3).map((group) => {
+      if (!bumperInfoSent) return group;
+      return group.filter((url) => {
+        const key = urlPathKey(url);
+        if (FRONT_BUMPER_RE.test(key) && !frontBumperOn) {
+          console.warn(`[PDF] Removed front bumper layer (front bumper is OFF): ${key}`);
+          return false;
+        }
+        if (SIDE_BUMPER_RE.test(key) && !sideBumperOn) {
+          console.warn(`[PDF] Removed side bumper layer (side bumper is OFF): ${key}`);
+          return false;
+        }
+        return true;
+      });
+    });
 
     // Composite the layered renders for each view, then fit the model inside that
     // page's dimension frame (front.png / straight.png / back.png).
@@ -1295,7 +1373,7 @@ export const generateModelPDF = async (req, res) => {
       // Front / side bumper images for this view go on top of the other layers
       const bumperBuffers = await loadBumperLayers(
         req,
-        bumperKeysForView({ appliedFrontBumper, appliedSideBumper }, i + 1),
+        bumperKeysForView(bumpers, i + 1),
         viewGroups[i]
       );
       buffers.push(...bumperBuffers);
@@ -1371,8 +1449,7 @@ export const generateModelPDF = async (req, res) => {
           appliedSubHandrail,
           appliedFrontHandrail,
           appliedSideHandrail,
-          appliedFrontBumper,
-          appliedSideBumper,
+          bumpers,
           appliedCeiling,
           appliedFloor,
           appliedLight,
