@@ -759,7 +759,7 @@ const Review = ({
                     <span className="review-dim-badge">{key}</span>
                     <span className="review-dim-label">{label}</span>
                     <input
-                      type="text"
+                      type="number"
                       value={dimensions[key]}
                       onChange={(e) => handleDimensionChange(key, e.target.value)}
                       disabled={!showDimensions}
